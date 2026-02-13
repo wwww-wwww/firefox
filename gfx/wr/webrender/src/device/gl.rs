@@ -45,6 +45,8 @@ use webrender_build::shader::{
     shader_source_from_file,
 };
 
+use crate::renderer::{TextureSampler, LutData, DebandParams};
+
 // In some places we need to temporarily bind a texture to any slot.
 const DEFAULT_TEXTURE: TextureSlot = TextureSlot(0);
 
@@ -752,6 +754,7 @@ pub struct GlDevice {
     /// initialized with an opaque pink color for debugging purposes.
     /// Controlled by the `DebugFlags::COLOR_TARGET_INIT` debug flag.
     initialize_color_targets_with_pink: bool,
+    rng_state: u32,
 }
 
 /// Parses the major, release, and patch versions from a GL_VERSION string on
@@ -970,6 +973,12 @@ impl GlDevice {
         let supports_bgra_read = match gl.get_type() {
             gl::GlType::Gl => true,
             gl::GlType::Gles => supports_extension(&extensions, "GL_EXT_read_format_bgra"),
+        };
+
+        let supports_3d_textures = match gl.get_type() {
+            // see https://www.g-truc.net/post-0734.html
+            gl::GlType::Gl => gl_version >= [2, 0],
+            gl::GlType::Gles => gl_version >= [3, 0],
         };
 
         let (color_formats, bgra_formats, bgra_pixel_type, bgra8_sampling_swizzle, texture_storage_usage) = match gl.get_type() {
@@ -1321,6 +1330,7 @@ impl GlDevice {
                 supports_bgra_read,
                 supports_base_instance,
                 renderer_name,
+                supports_3d_textures,
             },
             gl_capabilities: GlCapabilities {
                 supports_copy_image_sub_data,
@@ -1381,6 +1391,7 @@ impl GlDevice {
             textures_deleted: 0,
 
             initialize_color_targets_with_pink: false,
+            rng_state: 0xdeadbeef,
         }
     }
 
@@ -1490,6 +1501,15 @@ impl GlDevice {
             self.gl.active_texture(gl::TEXTURE0);
             self.bound_textures[slot.0] = id;
         }
+    }
+
+    fn get_random_float(&mut self) -> f32 {
+        let mut random: u32 = self.rng_state;
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        self.rng_state = random;
+        random as f32 / std::u32::MAX as f32
     }
 
     fn bind_read_target_impl(
@@ -2306,6 +2326,90 @@ impl GlDevice {
 }
 
 impl GpuBackend for GlDevice {
+    fn generate_3d_texture(
+        &mut self,
+        width: i32,
+        height: i32,
+        depth: i32,
+        data: &[u8],
+    ) -> Result<gl::GLuint, &'static str> {
+        if data.len() != (width * height * depth * 4) as usize {
+            return Err("Bad 3D texture length.");
+        }
+        let id = self.gl.gen_textures(1)[0];
+        info!("New 3d texture id: {:?}", id);
+        info!("Switch to slot 0.");
+        self.gl.active_texture(gl::TEXTURE0);
+        info!("Bind texture");
+        let target = gl::TEXTURE_3D;
+        self.gl.bind_texture(target, id);
+        // Prevents load of texture during allocation... I think?
+        self.gl.bind_buffer(gl::PIXEL_UNPACK_BUFFER, 0);
+        self.bound_textures[0] = id;
+
+        self.gl.tex_image_3d(
+            target,
+            0,
+            gl::RGB10_A2 as gl::GLint,
+            width,
+            height,
+            depth,
+            0,
+            gl::RGBA as gl::GLenum,
+            gl::UNSIGNED_INT_2_10_10_10_REV as gl::GLenum,
+            Some(texels_to_u8_slice(&data)),
+        );
+        self.gl
+            .tex_parameter_i(target, gl::TEXTURE_MAG_FILTER, gl::LINEAR as gl::GLint);
+        self.gl
+            .tex_parameter_i(target, gl::TEXTURE_MIN_FILTER, gl::LINEAR as gl::GLint);
+
+        self.gl
+            .tex_parameter_i(target, gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE as gl::GLint);
+        self.gl
+            .tex_parameter_i(target, gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE as gl::GLint);
+        self.gl
+            .tex_parameter_i(target, gl::TEXTURE_WRAP_R, gl::CLAMP_TO_EDGE as gl::GLint);
+        Ok(id)
+    }
+
+    fn delete_3d_texture(&self, id: gl::GLuint) {
+        self.gl.delete_textures(&[id]);
+    }
+
+    fn bind_lut(&mut self, lut: LutData) {
+        let slot: TextureSlot = TextureSampler::Lut.into();
+        if self.bound_textures[slot.0] != lut.id {
+            let u_location = self.gl.get_uniform_location(self.bound_program, "sLut");
+            self.gl.uniform_1i(u_location, slot.0 as gl::GLint);
+
+            self.gl.active_texture(gl::TEXTURE0 + slot.0 as gl::GLuint);
+            self.gl.bind_texture(gl::TEXTURE_3D, lut.id as gl::GLuint);
+            self.gl.active_texture(gl::TEXTURE0);
+
+            let u_location = self.gl.get_uniform_location(self.bound_program, "aLutLimited");
+            if u_location != -1 {
+                self.gl.uniform_1i(u_location, lut.limited as gl::GLint);
+            }
+
+            self.bound_textures[slot.0] = lut.id;
+        }
+
+        let mut params: DebandParams = DebandParams::new();
+        params.update();
+
+        let u_location = self.gl.get_uniform_location(self.bound_program, "aDeband");
+        if u_location != -1 {
+            let n = self.get_random_float();
+            self.gl.uniform_4f(u_location,
+                n as gl::GLfloat,
+                params.grain as gl::GLfloat,
+                params.threshold as gl::GLfloat,
+                params.range as gl::GLfloat,
+            );
+        }
+    }
+
     fn textures_created(&self) -> u32 {
         self.textures_created
     }
@@ -3933,3 +4037,8 @@ pub struct FormatDesc {
     pub pixel_type: gl::GLuint,
 }
 
+fn texels_to_u8_slice<T: Texel>(texels: &[T]) -> &[u8] {
+    unsafe {
+        slice::from_raw_parts(texels.as_ptr() as *const u8, texels.len() * mem::size_of::<T>())
+    }
+}

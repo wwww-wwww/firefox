@@ -1528,10 +1528,16 @@ gl::GLContext* RenderThread::SingletonGL(nsACString& aError) {
   if (!mSingletonGL) {
     CreateSingletonGL(aError);
     mShaders = nullptr;
+    mLut = nullptr;
   }
-  if (mSingletonGL && mSingletonGLIsForHardwareWebRender && !mShaders) {
-    mShaders =
-        std::make_unique<WebRenderShaders>(mSingletonGL, mProgramCache.get());
+  if (mSingletonGL && mSingletonGLIsForHardwareWebRender) {
+    if (!mShaders) {
+      mShaders =
+          std::make_unique<WebRenderShaders>(mSingletonGL, mProgramCache.get());
+    }
+    if (!mLut) {
+      mLut = std::make_unique<WebRenderLut>(mSingletonGL);
+    }
   }
 
   return mSingletonGL.get();
@@ -1650,6 +1656,14 @@ bool WebRenderShaders::ResumeWarmup() {
   mGL->MakeCurrent();
   return wr_shaders_resume_warmup(mShaders);
 }
+
+WebRenderLut::WebRenderLut(gl::GLContext* gl) {
+  mGL = gl;
+  nsString luts = gfx::gfxVars::Luts();
+  mLut = wr_lut_new(gl, &luts);
+}
+
+WebRenderLut::~WebRenderLut() { wr_lut_delete(mLut, mGL.get()); }
 
 WebRenderThreadPool::WebRenderThreadPool(bool low_priority) {
   mThreadPool = wr_thread_pool_new(low_priority);

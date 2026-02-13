@@ -68,6 +68,8 @@ serde_json = { optional=true, version="1" }
 url = { optional=true, version="2.5" }
 sha1 = { optional=true, version="0.10" }
 base64 = { optional=true, version="0.22" }
+qcms = { path = "../../qcms" }
+static_prefs = { path = "../../../modules/libpref/init/static_prefs" }
 
 [dev-dependencies]
 mozangle = "0.5.2"

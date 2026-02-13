@@ -270,6 +270,12 @@ RefPtr<WebRenderAPI::CreatePromise> WebRenderAPI::Create(
                                   ? renderThread->GetShaders()->RawShaders()
                                   : nullptr;
 
+        auto* lut = (renderThread->GetLut() && !swgl)
+                        ? renderThread->GetLut()->RawLut()
+                        : nullptr;
+
+        nsString luts = gfx::gfxVars::Luts();
+
         // Check That if we are not using SWGL, we have at least a GL or
         // GLES 3.0 context.
         if (gl && !swgl) {
@@ -318,7 +324,8 @@ RefPtr<WebRenderAPI::CreatePromise> WebRenderAPI::Create(
                 StaticPrefs::gfx_webrender_low_quality_pinch_zoom_AtStartup(),
                 StaticPrefs::gfx_webrender_max_shared_surface_size_AtStartup(),
                 StaticPrefs::gfx_webrender_enable_subpixel_aa_AtStartup(),
-                limitSdrYuvExternalComposites)) {
+                limitSdrYuvExternalComposites,
+                lut, &luts)) {
           // wr_window_new puts a message into gfxCriticalNote if it returns
           // false
           MOZ_ASSERT(errorMessage);

@@ -414,6 +414,7 @@ ExternalTextureSourceHost::ExternalTextureSourceHost(
     : mSize(aSize),
       mFormat(aFormat),
       mColorSpace(aColorSpace),
+      mBitDepth(aBitDepth),
       mSampleTransform(aSampleTransform),
       mLoadTransform(aLoadTransform) {
   mTextureIds.AppendElements(aTextureIds);

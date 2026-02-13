@@ -19,8 +19,6 @@ bool yuv_format_is_biplanar(int format) {
            format == YUV_FORMAT_NV16 || format == YUV_FORMAT_P210;
 }
 
-#ifdef WR_VERTEX_SHADER
-
 #ifdef WR_FEATURE_TEXTURE_RECT
     #define TEX_SIZE_YUV(sampler) vec2(1.0)
 #else
@@ -35,6 +33,8 @@ bool yuv_format_is_biplanar(int format) {
 #define YUV_COLOR_SPACE_REC2020_NARROW 4
 #define YUV_COLOR_SPACE_REC2020_FULL   5
 #define YUV_COLOR_SPACE_GBR_IDENTITY   6
+
+#ifdef WR_VERTEX_SHADER
 
 // The constants added to the Y, U and V components are applied in the fragment shader.
 
@@ -231,4 +231,259 @@ vec4 sample_yuv(
     #endif
     return vec4(rgb, 1.0);
 }
+
+YUV_PRECISION vec3 sample_yuv_at_pos(
+        const int format,
+        vec2 in_uv_y,
+        vec2 in_uv_u,
+        vec2 in_uv_v,
+        vec4 uv_bounds_y,
+        vec4 uv_bounds_u,
+        vec4 uv_bounds_v) {
+    YUV_PRECISION vec3 ycbcr_sample;
+
+    switch (format) {
+        case YUV_FORMAT_PLANAR:
+            {
+                // The yuv_planar format should have this third texture coordinate.
+                vec2 uv_y = clamp(in_uv_y, uv_bounds_y.xy, uv_bounds_y.zw);
+                vec2 uv_u = clamp(in_uv_u, uv_bounds_u.xy, uv_bounds_u.zw);
+                vec2 uv_v = clamp(in_uv_v, uv_bounds_v.xy, uv_bounds_v.zw);
+                ycbcr_sample.x = TEX_SAMPLE(sColor0, uv_y).r;
+                ycbcr_sample.y = TEX_SAMPLE(sColor1, uv_u).r;
+                ycbcr_sample.z = TEX_SAMPLE(sColor2, uv_v).r;
+            }
+            break;
+
+        case YUV_FORMAT_NV12:
+        case YUV_FORMAT_P010:
+        case YUV_FORMAT_NV16:
+            {
+                vec2 uv_y = clamp(in_uv_y, uv_bounds_y.xy, uv_bounds_y.zw);
+                vec2 uv_uv = clamp(in_uv_u, uv_bounds_u.xy, uv_bounds_u.zw);
+                ycbcr_sample.x = TEX_SAMPLE(sColor0, uv_y).r;
+                ycbcr_sample.yz = TEX_SAMPLE(sColor1, uv_uv).rg;
+            }
+            break;
+
+        case YUV_FORMAT_INTERLEAVED:
+            {
+                // "The Y, Cb and Cr color channels within the 422 data are mapped into
+                // the existing green, blue and red color channels."
+                // https://www.khronos.org/registry/OpenGL/extensions/APPLE/APPLE_rgb_422.txt
+                vec2 uv_y = clamp(in_uv_y, uv_bounds_y.xy, uv_bounds_y.zw);
+                ycbcr_sample = TEX_SAMPLE(sColor0, uv_y).gbr;
+            }
+            break;
+
+        default:
+            ycbcr_sample = vec3(0.0);
+            break;
+    }
+
+    return ycbcr_sample;
+}
+
+#if !(defined(SWGL)) && defined(WR_FEATURE_TEXTURE_3D)
+
+float mod289(float x)  { return x - floor(x / 289.0) * 289.0; }
+float permute(float x) { return mod289((34.0*x + 1.0) * x); }
+float rand(float x)    { return fract(x / 41.0); }
+
+// Helper: Calculate a stochastic approximation of the avg color around a pixel
+YUV_PRECISION vec3 average(
+        const int format,
+        vec2 y,
+        vec2 u,
+        vec2 v,
+        vec2 size_y,
+        vec2 size_u,
+        vec2 size_v,
+        vec4 uv_bounds_y,
+        vec4 uv_bounds_u,
+        vec4 uv_bounds_v,
+        float range,
+        inout float h)
+{
+    // Compute a random rangle and distance
+    float dist = rand(h) * range;     h = permute(h);
+    float dir  = rand(h) * 6.2831853; h = permute(h);
+
+    vec2 pt_y = dist / size_y;
+    vec2 pt_u = dist / size_u;
+    vec2 pt_v = dist / size_v;
+
+    vec2 o = vec2(cos(dir), sin(dir));
+
+    // Sample at quarter-turn intervals around the source pixel
+    YUV_PRECISION vec3 ref[4];
+    ref[0] = sample_yuv_at_pos(
+        format,
+        y + pt_y * vec2(o.x, o.y),
+        u + pt_u * vec2(o.x, o.y),
+        v + pt_v * vec2(o.x, o.y),
+        uv_bounds_y,
+        uv_bounds_u,
+        uv_bounds_v
+    );
+    ref[1] = sample_yuv_at_pos(
+        format,
+        y + pt_y * vec2(-o.y, o.x),
+        u + pt_u * vec2(-o.y, o.x),
+        v + pt_v * vec2(-o.y, o.x),
+        uv_bounds_y,
+        uv_bounds_u,
+        uv_bounds_v
+    );
+    ref[2] = sample_yuv_at_pos(
+        format,
+        y + pt_y * vec2(-o.x, -o.y),
+        u + pt_u * vec2(-o.x, -o.y),
+        v + pt_v * vec2(-o.x, -o.y),
+        uv_bounds_y,
+        uv_bounds_u,
+        uv_bounds_v
+    );
+    ref[3] = sample_yuv_at_pos(
+        format,
+        y + pt_y * vec2( o.y, -o.x),
+        u + pt_u * vec2( o.y, -o.x),
+        v + pt_v * vec2( o.y, -o.x),
+        uv_bounds_y,
+        uv_bounds_u,
+        uv_bounds_v
+    );
+
+    // Return the (normalized) average
+    return (ref[0] + ref[1] + ref[2] + ref[3])/4.0;
+}
+
+YUV_PRECISION vec3 deband(
+    YUV_PRECISION vec3 col,
+    const int format,
+    YUV_PRECISION vec3 ycbcr_bias,
+    YUV_PRECISION mat3 rgb_from_debiased_ycbrc,
+    vec2 in_uv_y,
+    vec2 in_uv_u,
+    vec2 in_uv_v,
+    vec4 uv_bounds_y,
+    vec4 uv_bounds_u,
+    vec4 uv_bounds_v,
+    int rescale_factor,
+    int color_space)
+{
+    float h;
+    vec2 tex_size_y = TEX_SIZE_YUV(sColor0);
+    vec2 tex_size_u = TEX_SIZE_YUV(sColor1);
+    vec2 tex_size_v = TEX_SIZE_YUV(sColor2);
+    //  TODO: make passed in
+    int ITERATIONS = 3;
+    float random = aDeband.x;
+    float GRAIN = aDeband.y;
+    float THRESHOLD = aDeband.z;
+    float RANGE = aDeband.w;
+    // Initialize the PRNG by hashing the position + a random uniform
+    vec3 m = vec3(in_uv_y, random) + vec3(1.0);
+    h = permute(permute(permute(m.x)+m.y)+m.z);
+
+    float range_scale = 1.0;
+    if (color_space == YUV_COLOR_SPACE_REC601_NARROW
+        || color_space == YUV_COLOR_SPACE_REC709_NARROW
+        || color_space == YUV_COLOR_SPACE_REC2020_NARROW) {
+            range_scale = 219.0 / 255.0;
+        }
+
+    for (int i = 1; i <= ITERATIONS; i++) {
+        // Use the average instead if the difference is below the threshold
+        YUV_PRECISION vec3 avg = average(
+            format,
+            in_uv_y, in_uv_u, in_uv_v,
+            tex_size_y, tex_size_u, tex_size_v,
+            uv_bounds_y, uv_bounds_u, uv_bounds_v,
+            float(i)*RANGE, h);
+        vec3 diff = abs(col - avg);
+        float comp_val = range_scale * THRESHOLD / (float(i)*16384.0 * pow(2.0, float(rescale_factor)));
+
+        col = mix(avg, col, greaterThan(diff, vec3(comp_val)));
+    }
+
+    // Add some random noise to the output
+    YUV_PRECISION vec3 noise;
+    noise.x = rand(h); h = permute(h);
+    noise.y = rand(h); h = permute(h);
+    noise.z = rand(h); h = permute(h);
+    col.rgb += (GRAIN / 8192.0) * (noise - vec3(0.5)) / pow(2.0, float(rescale_factor)) * range_scale;
+    return col;
+}
+#endif
+
+vec4 sample_yuv2(
+    int format,
+    YUV_PRECISION vec3 ycbcr_bias,
+    YUV_PRECISION mat3 rgb_from_debiased_ycbrc,
+    vec2 in_uv_y,
+    vec2 in_uv_u,
+    vec2 in_uv_v,
+    vec4 uv_bounds_y,
+    vec4 uv_bounds_u,
+    vec4 uv_bounds_v,
+    int rescale_factor,
+    int color_space
+)
+{
+
+    YUV_PRECISION vec3 ycbcr_sample = sample_yuv_at_pos(
+        format,
+        in_uv_y, in_uv_u, in_uv_v,
+        uv_bounds_y, uv_bounds_u, uv_bounds_v);
+
+#if !(defined(SWGL)) && defined(WR_FEATURE_TEXTURE_3D)
+    ycbcr_sample = deband(
+        ycbcr_sample,
+        format,
+        ycbcr_bias,
+        rgb_from_debiased_ycbrc,
+        in_uv_y,
+        in_uv_u,
+        in_uv_v,
+        uv_bounds_y,
+        uv_bounds_u,
+        uv_bounds_v,
+        rescale_factor,
+        color_space);
+#endif
+
+    YUV_PRECISION vec3 rgb = rgb_from_debiased_ycbrc * (ycbcr_sample - ycbcr_bias);
+
+#if defined(WR_FEATURE_ALPHA_PASS) && defined(SWGL_CLIP_MASK)
+    // Avoid out-of-range RGB values that can mess with blending. These occur due to invalid
+    // YUV values outside the mappable space that never the less can be generated.
+    rgb = clamp(rgb, 0.0, 1.0);
+#endif
+
+#if !(defined(SWGL)) && defined(WR_FEATURE_TEXTURE_3D)
+    vec3 lut_size = vec3(textureSize(sLut, 0));
+    vec4 color = vec4(0.0);
+    //rgb = max(rgb, 0.0);
+    //rgb = min(rgb, 1.0);
+    if (aLutLimited == 1) {
+        rgb = mix(vec3(16.0 / 255.0), vec3(235.0 / 255.0), rgb);
+        vec3 table_pos = mix(0.5 / lut_size, 1.0 - 0.5 / lut_size, rgb);
+
+        vec4 lut_rgba = texture(sLut, table_pos);
+        vec3 color_rgb = (lut_rgba.rgb * 65535.0 - 4096.0) / 56064.0;
+
+        color = vec4(color_rgb, 1.0);
+    } else {
+        vec3 table_pos = mix(0.5 / lut_size, 1.0 - 0.5 / lut_size, rgb);
+        vec4 lut_rgba = texture(sLut, table_pos);
+        color = vec4(lut_rgba.rgb, 1.0);
+    }
+    return color;
+#else
+    return vec4(0.0, 0.0, 1.0, 1.0);
+    // return vec4(rgb, 1.0);
+#endif
+}
+
 #endif

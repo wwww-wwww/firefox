@@ -866,6 +866,22 @@ void gfxPlatform::Init() {
     gfxVars::SetLayersWindowRecordingPath(path);
   }
 
+  // Get Lut Paths :)
+  if (XRE_IsParentProcess()) {
+    nsAutoString path1;
+    nsAutoString path2;
+    nsAutoString path3;
+    Preferences::GetString("gfx.3dlut.path1", path1);
+    Preferences::GetString("gfx.3dlut.path2", path2);
+    Preferences::GetString("gfx.3dlut.path3", path3);
+    gfxVars::SetLut1Path(path1);
+    gfxVars::SetLut2Path(path2);
+    gfxVars::SetLut3Path(path3);
+    nsAutoString paths;
+    Preferences::GetString("gfx.3dlut.paths", paths);
+    gfxVars::SetLuts(paths);
+  }
+
   // Drop a note in the crash report if we end up forcing an option that could
   // destabilize things.  New items should be appended at the end (of an
   // existing or in a new section), so that we don't have to know the version to
@@ -1998,8 +2014,10 @@ void gfxPlatform::InitializeCMS() {
     if (outputProfileData.IsEmpty()) {
       mCMSOutputProfileStatus = CMSOutputProfileStatus::NoProfileData;
     } else {
-      mCMSOutputProfile = qcms_profile_from_memory_curves_only(
-          outputProfileData.Elements(), outputProfileData.Length());
+      // mCMSOutputProfile = qcms_profile_from_memory_curves_only(
+      //     outputProfileData.Elements(), outputProfileData.Length());
+      mCMSOutputProfile = qcms_profile_from_memory(outputProfileData.Elements(),
+                                                   outputProfileData.Length());
       mCMSOutputProfileStatus = mCMSOutputProfile
                                     ? CMSOutputProfileStatus::Loaded
                                     : CMSOutputProfileStatus::ParseFailed;

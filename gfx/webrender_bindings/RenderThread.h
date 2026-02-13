@@ -113,6 +113,18 @@ class WebRenderShaders final {
   wr::WrShaders* mShaders;
 };
 
+class WebRenderLut final {
+ public:
+  WebRenderLut(gl::GLContext* gl);
+  ~WebRenderLut();
+
+  wr::WrLut* RawLut() { return mLut; }
+
+ protected:
+  RefPtr<gl::GLContext> mGL;
+  wr::WrLut* mLut;
+};
+
 class WebRenderPipelineInfo final {
   NS_INLINE_DECL_THREADSAFE_REFCOUNTING(WebRenderPipelineInfo);
 
@@ -332,6 +344,12 @@ class RenderThread final {
   }
 
   /// Can only be called from the render thread.
+  WebRenderLut* GetLut() {
+    MOZ_ASSERT(IsInRenderThread());
+    return mLut.get();
+  }
+
+  /// Can only be called from the render thread.
   gl::GLContext* SingletonGL(nsACString& aError);
   gl::GLContext* SingletonGL();
   gl::GLContext* SingletonGLForCompositorOGL();
@@ -525,6 +543,8 @@ class RenderThread final {
   UniquePtr<WebRenderProgramCache> mProgramCache;
   UniquePtr<WebRenderShaders> mShaders;
   RefPtr<layers::ShaderProgramOGLsHolder> mProgramsForCompositorOGL;
+
+  UniquePtr<WebRenderLut> mLut;
 
   // An optional shared GLContext to be used for all
   // windows.

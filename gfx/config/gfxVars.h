@@ -152,6 +152,11 @@ class MOZ_STACK_CLASS gfxVarsCollectUpdates;
   _(CanUseVulkanHardwareVideoDecoding, bool, false)                \
   _(AllowVulkanANGLE, bool, false)                                 \
   GFX_VARS_LIST_ANDROID(_)                                         \
+  _(Lut1Path, nsString, nsString())                                \
+  _(Lut2Path, nsString, nsString())                                \
+  _(Lut3Path, nsString, nsString())                                \
+  _(Luts, nsString, nsString())                                    \
+
 /* Add new entries above this line. */
 
 // Some graphics settings are computed on the UI process and must be

@@ -226,6 +226,14 @@ uniform __samplerExternal2DY2YEXT sColor1;
 uniform __samplerExternal2DY2YEXT sColor2;
 #endif
 
+// TODO: get rid of SWGL
+#if !(defined(SWGL)) && defined(WR_FEATURE_TEXTURE_3D)
+precision mediump sampler3D;
+uniform sampler3D sLut;
+uniform int aLutLimited;
+uniform vec4 aDeband;
+#endif
+
 //======================================================================================
 // Interpolator definitions
 //======================================================================================

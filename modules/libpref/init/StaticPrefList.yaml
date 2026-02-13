@@ -7495,10 +7495,39 @@
 # Prefs starting with "gfx."
 #---------------------------------------------------------------------------
 
+- name: gfx.3dlut.enable-multimonitor
+  type: RelaxedAtomicBool
+  value: false
+  mirror: always
+  rust: true
+
+- name: gfx.3dlut.paths
+  type: String
+  value: ""
+  mirror: never
+
 - name: gfx.angle.vulkan.enabled
   type: bool
   value: false
   mirror: once
+
+- name: gfx.deband.grain
+  type: RelaxedAtomicInt32
+  value: 64
+  mirror: always
+  rust: true
+
+- name: gfx.deband.range
+  type: RelaxedAtomicInt32
+  value: 15
+  mirror: always
+  rust: true
+
+- name: gfx.deband.threshold
+  type: RelaxedAtomicInt32
+  value: 48
+  mirror: always
+  rust: true
 
 - name: gfx.apitrace.enabled
   type: bool
@@ -7814,7 +7843,7 @@
 # See CMSMode in gfx/thebes/gfxPlatform.h.
 - name: gfx.color_management.mode
   type: RelaxedAtomicInt32
-  value: 2
+  value: 1
   mirror: always
 
 # The zero default here should match QCMS_INTENT_DEFAULT from qcms.h
@@ -19505,7 +19534,7 @@
 - name: security.sandbox.gpu.level
   type: int32_t
 #if defined(XP_WIN)
-  value: 2
+  value: 1
 #elif defined(XP_MACOSX)
   value: 1
 #else

@@ -22,15 +22,17 @@ flat varying highp vec2 vRoundedClipParams;
 flat varying highp vec4 vRoundedClipRadii;
 #endif
 
+flat varying int vYuvColorSpace;
+
 #ifdef WR_FEATURE_YUV
 flat varying YUV_PRECISION vec3 vYcbcrBias;
 flat varying YUV_PRECISION mat3 vRgbFromDebiasedYcbcr;
 // YUV format. Packed in to vector to avoid bug 1630356.
 flat varying mediump ivec2 vYuvFormat;
 
-#ifdef SWGL_DRAW_SPAN
+//#ifdef SWGL_DRAW_SPAN
 flat varying mediump int vRescaleFactor;
-#endif
+//#endif
 varying highp vec2 vUV_y;
 varying highp vec2 vUV_u;
 varying highp vec2 vUV_v;
@@ -105,7 +107,7 @@ void main(void) {
 #ifdef WR_FEATURE_YUV
     YuvPrimitive prim = fetch_yuv_primitive();
 
-#ifdef SWGL_DRAW_SPAN
+//#ifdef SWGL_DRAW_SPAN
     // swgl_commitTextureLinearYUV needs to know the color space specifier and
     // also needs to know how many bits of scaling are required to normalize
     // HDR textures. Note that MSB HDR formats don't need renormalization.
@@ -113,13 +115,14 @@ void main(void) {
     if (prim.channel_bit_depth > 8 && !yuv_format_is_msb_aligned(prim.yuv_format)) {
         vRescaleFactor = 16 - prim.channel_bit_depth;
     }
-#endif
+//#endif
 
     YuvColorMatrixInfo mat_info = get_rgb_from_ycbcr_info(prim);
     vYcbcrBias = mat_info.ycbcr_bias;
     vRgbFromDebiasedYcbcr = mat_info.rgb_from_debiased_ycbrc;
 
     vYuvFormat.x = prim.yuv_format;
+    vYuvColorSpace = prim.color_space;
 
     write_uv_rect(
         aUvRect0.xy,
@@ -195,7 +198,7 @@ float sd_round_box(in vec2 pos, in vec2 half_box_size, in vec4 radii) {
 
 void main(void) {
 #ifdef WR_FEATURE_YUV
-    vec4 color = sample_yuv(
+    vec4 color = sample_yuv2(
         vYuvFormat.x,
         vYcbcrBias,
         vRgbFromDebiasedYcbcr,
@@ -205,6 +208,8 @@ void main(void) {
         vUVBounds_y,
         vUVBounds_u,
         vUVBounds_v
+        ,vRescaleFactor,
+        vYuvColorSpace
     );
 #else
     // The color is just the texture sample modulated by a supplied color.
@@ -242,6 +247,9 @@ void main(void) {
 #endif
 #endif
 
+    //color.r = 0.0;
+    //color.g = 1.0;
+    //color.b = 0.0;
     write_output(color);
 }
 

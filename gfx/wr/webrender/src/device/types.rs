@@ -822,6 +822,8 @@ pub struct Capabilities {
     pub supports_base_instance: bool,
     /// The name of the renderer, as reported by GL
     pub renderer_name: String,
+    /// Whether 3d textures are supported
+    pub supports_3d_textures: bool,
 }
 
 #[derive(Clone, Debug)]

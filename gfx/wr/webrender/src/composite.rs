@@ -373,6 +373,18 @@ impl CompositorConfig {
             }
         }
     }
+
+    pub fn get_current_display(&mut self) -> String {
+        match self {
+            CompositorConfig::Native { ref mut compositor, .. } |
+            CompositorConfig::Layer { ref mut compositor } => {
+                compositor.get_current_display()
+            }
+            CompositorConfig::Draw { .. } => {
+                "Unknown".to_string()
+            }
+        }
+    }
 }
 
 impl Default for CompositorConfig {
@@ -1714,6 +1726,10 @@ pub trait Compositor {
         SwapchainMode::OsLayers {
             max_partial_present_rects: 1,
         }
+    }
+
+    fn get_current_display(&self) -> String {
+        "Unknown".to_string()
     }
 }
 

@@ -20,6 +20,7 @@ bitflags! {
         /// Build the analytical variant of cs_path_tile in addition to the
         /// ssaa4 and ssaa8 ones.
         const PATH_AA_ALL_MODES = 1 << 15;
+        const TEXTURE_3D = 1 << 16;
     }
 }
 
@@ -123,6 +124,9 @@ pub fn get_shader_features(flags: ShaderFeatureFlags) -> ShaderFeatures {
         if !texture_type.is_empty() {
             list.add(texture_type);
         }
+        if flags.contains(ShaderFeatureFlags::TEXTURE_3D) {
+            list.add("TEXTURE_3D");
+        }
         list.add("YUV");
         composite_features.push(list.finish());
     }
@@ -132,6 +136,9 @@ pub fn get_shader_features(flags: ShaderFeatureFlags) -> ShaderFeatures {
         let mut list = FeatureList::new();
         if !texture_type.is_empty() {
             list.add(texture_type);
+        }
+        if flags.contains(ShaderFeatureFlags::TEXTURE_3D) {
+           list.add("TEXTURE_3D");
         }
         list.add("FAST_PATH");
         composite_features.push(list.finish());
@@ -187,15 +194,18 @@ pub fn get_shader_features(flags: ShaderFeatureFlags) -> ShaderFeatures {
 
     // Like ps_quad_textured, ps_quad_yuv needs per-texture-kind variants so that
     // the YUV planes are sampled with the correct sampler type.
-    let mut ps_quad_yuv_features: Vec<String> = vec!["TEXTURE_2D".to_string()];
+    let mut ps_quad_yuv_features: Vec<String> = Vec::new();
+    let mut list = FeatureList::new();
+    list.add("TEXTURE_3D");
+    ps_quad_yuv_features.push(list.with("TEXTURE_2D").finish());
     if flags.contains(ShaderFeatureFlags::GL) {
-        ps_quad_yuv_features.push("TEXTURE_RECT".to_string());
+        ps_quad_yuv_features.push(list.with("TEXTURE_RECT").finish());
     }
     if flags.contains(ShaderFeatureFlags::TEXTURE_EXTERNAL) {
-        ps_quad_yuv_features.push("TEXTURE_EXTERNAL".to_string());
+        ps_quad_yuv_features.push(list.with("TEXTURE_EXTERNAL").finish());
     }
     if flags.contains(ShaderFeatureFlags::TEXTURE_EXTERNAL_BT709) {
-        ps_quad_yuv_features.push("TEXTURE_EXTERNAL_BT709".to_string());
+        ps_quad_yuv_features.push(list.with("TEXTURE_EXTERNAL_BT709").finish());
     }
     shaders.insert("ps_quad_yuv", ps_quad_yuv_features);
 

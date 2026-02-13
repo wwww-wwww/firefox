@@ -66,6 +66,7 @@ const SAMPLER_BINDINGS: &[(&'static str, TextureSampler)] = &[
     ("sColor0", TextureSampler::Color0),
     ("sColor1", TextureSampler::Color1),
     ("sColor2", TextureSampler::Color2),
+    ("sLut", TextureSampler::Lut),
     ("sDither", TextureSampler::Dither),
     ("sTransformPalette", TextureSampler::TransformPalette),
     ("sRenderTasks", TextureSampler::RenderTasks),
@@ -664,6 +665,7 @@ impl Shaders {
         shader_flags.set(ShaderFeatureFlags::ADVANCED_BLEND_EQUATION, use_advanced_blend_equation);
         shader_flags.set(ShaderFeatureFlags::DUAL_SOURCE_BLENDING, use_dual_source_blending);
         shader_flags.set(ShaderFeatureFlags::DITHERING, options.enable_dithering);
+        shader_flags.set(ShaderFeatureFlags::TEXTURE_3D, device.get_capabilities().supports_3d_textures);
         let shader_list = get_shader_features(shader_flags);
 
         let mut loader = ShaderLoader::new();
@@ -838,12 +840,21 @@ impl Shaders {
             &shader_list,
         )?;
 
-        let ps_quad_yuv = loader.create_shader(
-            ShaderKind::Primitive,
-            "ps_quad_yuv",
-            &["TEXTURE_2D"],
-            &shader_list,
-        )?;
+        let ps_quad_yuv = if device.get_capabilities().supports_3d_textures {
+            loader.create_shader(
+                ShaderKind::Primitive,
+                "ps_quad_yuv",
+                &["TEXTURE_2D", "TEXTURE_3D"],
+                &shader_list,
+            )?
+        } else {
+            loader.create_shader(
+                ShaderKind::Primitive,
+                "ps_quad_yuv",
+                &["TEXTURE_2D"],
+                &shader_list,
+            )?
+        };
 
         // The TextureExternal variant is only used on devices that expose
         // GL_OES_EGL_image_external via ESSL3 (ESSL1 doesn't support the GLSL
@@ -853,12 +864,21 @@ impl Shaders {
                 ImageBufferKind::TextureExternal, device,
             ) && texture_external_version == TextureExternalVersion::ESSL3
         {
-            Some(loader.create_shader(
-                ShaderKind::Primitive,
-                "ps_quad_yuv",
-                &["TEXTURE_EXTERNAL"],
-                &shader_list,
-            )?)
+            if device.get_capabilities().supports_3d_textures {
+                Some(loader.create_shader(
+                    ShaderKind::Primitive,
+                    "ps_quad_yuv",
+                    &["TEXTURE_EXTERNAL", "TEXTURE_3D"],
+                    &shader_list,
+                )?)
+            } else {
+                Some(loader.create_shader(
+                    ShaderKind::Primitive,
+                    "ps_quad_yuv",
+                    &["TEXTURE_EXTERNAL"],
+                    &shader_list,
+                )?)
+            }
         } else {
             None
         };
@@ -866,12 +886,22 @@ impl Shaders {
         let ps_quad_yuv_external_bt709 = if has_platform_support(
             ImageBufferKind::TextureExternalBT709, device,
         ) {
-            Some(loader.create_shader(
-                ShaderKind::Primitive,
-                "ps_quad_yuv",
-                &["TEXTURE_EXTERNAL_BT709"],
-                &shader_list,
-            )?)
+            if device.get_capabilities().supports_3d_textures {
+
+                Some(loader.create_shader(
+                    ShaderKind::Primitive,
+                    "ps_quad_yuv",
+                    &["TEXTURE_EXTERNAL_BT709", "TEXTURE_3D"],
+                    &shader_list,
+                )?)
+            } else {
+                Some(loader.create_shader(
+                    ShaderKind::Primitive,
+                    "ps_quad_yuv",
+                    &["TEXTURE_EXTERNAL_BT709"],
+                    &shader_list,
+                )?)
+            }
         } else {
             None
         };
@@ -879,12 +909,21 @@ impl Shaders {
         let ps_quad_yuv_rect = if has_platform_support(
             ImageBufferKind::TextureRect, device,
         ) {
-            Some(loader.create_shader(
-                ShaderKind::Primitive,
-                "ps_quad_yuv",
-                &["TEXTURE_RECT"],
-                &shader_list,
-            )?)
+            if device.get_capabilities().supports_3d_textures {
+                Some(loader.create_shader(
+                    ShaderKind::Primitive,
+                    "ps_quad_yuv",
+                    &["TEXTURE_RECT", "TEXTURE_3D"],
+                    &shader_list,
+                )?)
+            } else {
+                Some(loader.create_shader(
+                    ShaderKind::Primitive,
+                    "ps_quad_yuv",
+                    &["TEXTURE_RECT"],
+                    &shader_list,
+                )?)
+            }
         } else {
             None
         };
@@ -930,6 +969,109 @@ impl Shaders {
             &[],
             &shader_list,
         )?;
+
+        // // All image configuration.
+        // let mut image_features = Vec::new();
+        // let mut brush_image = Vec::new();
+        // let mut brush_fast_image = Vec::new();
+        // // PrimitiveShader is not clonable. Use push() to initialize the vec.
+        // for _ in 0 .. IMAGE_BUFFER_KINDS.len() {
+        //     brush_image.push(None);
+        //     brush_fast_image.push(None);
+        // }
+        // for buffer_kind in 0 .. IMAGE_BUFFER_KINDS.len() {
+        //     if !has_platform_support(IMAGE_BUFFER_KINDS[buffer_kind], device)
+        //         // Brush shaders are not ESSL1 compatible
+        //         || (IMAGE_BUFFER_KINDS[buffer_kind] == ImageBufferKind::TextureExternal
+        //             && texture_external_version == TextureExternalVersion::ESSL1)
+        //     {
+        //         continue;
+        //     }
+
+        //     let feature_string = get_feature_string(
+        //         IMAGE_BUFFER_KINDS[buffer_kind],
+        //         texture_external_version,
+        //     );
+        //     if feature_string != "" {
+        //         image_features.push(feature_string);
+        //     }
+
+        //     brush_fast_image[buffer_kind] = Some(BrushShader::new(
+        //         "brush_image",
+        //         &image_features,
+        //         &shader_list,
+        //         use_advanced_blend_equation,
+        //         use_dual_source_blending,
+        //         &mut loader,
+        //     )?);
+
+        //     image_features.push("REPETITION");
+        //     image_features.push("ANTIALIASING");
+
+        //     brush_image[buffer_kind] = Some(BrushShader::new(
+        //         "brush_image",
+        //         &image_features,
+        //         &shader_list,
+        //         use_advanced_blend_equation,
+        //         use_dual_source_blending,
+        //         &mut loader,
+        //     )?);
+
+        //     image_features.clear();
+        // }
+
+        // // All yuv_image configuration.
+        // let mut yuv_features = Vec::new();
+        // let mut rgba_features = Vec::new();
+        // let mut fast_path_features = Vec::new();
+        // let yuv_shader_num = IMAGE_BUFFER_KINDS.len();
+        // let mut brush_yuv_image = Vec::new();
+        // // PrimitiveShader is not clonable. Use push() to initialize the vec.
+        // for _ in 0 .. yuv_shader_num {
+        //     brush_yuv_image.push(None);
+        // }
+        // for image_buffer_kind in &IMAGE_BUFFER_KINDS {
+        //     if has_platform_support(*image_buffer_kind, device) {
+        //         yuv_features.push("YUV");
+        //         fast_path_features.push("FAST_PATH");
+        //         if device.get_capabilities().supports_3d_textures {
+        //             yuv_features.push("TEXTURE_3D");
+        //             fast_path_features.push("TEXTURE_3D");
+        //         }
+        //         let index = Self::get_compositing_shader_index(
+        //             *image_buffer_kind,
+        //         );
+
+        //         let feature_string = get_feature_string(
+        //             *image_buffer_kind,
+        //             texture_external_version,
+        //         );
+        //         if feature_string != "" {
+        //             yuv_features.push(feature_string);
+                    
+        //             rgba_features.push(feature_string);
+        //             fast_path_features.push(feature_string);
+        //         }
+
+        //         // YUV shaders are not compatible with ESSL1
+        //         if *image_buffer_kind != ImageBufferKind::TextureExternal ||
+        //             texture_external_version == TextureExternalVersion::ESSL3 {
+        //             let brush_shader = BrushShader::new(
+        //                 "brush_yuv_image",
+        //                 &yuv_features,
+        //                 &shader_list,
+        //                 false /* advanced blend */,
+        //                 false /* dual source */,
+        //                 &mut loader,
+        //             )?;
+        //             brush_yuv_image[index] = Some(brush_shader);
+        //         }
+
+        //         yuv_features.clear();
+        //         rgba_features.clear();
+        //         fast_path_features.clear();
+        //     }
+        // }
 
         let cs_line_decoration = loader.create_shader(
             ShaderKind::Cache(VertexArrayKind::LineDecoration),
@@ -1326,7 +1468,11 @@ impl CompositorShaders {
             TextureExternalVersion::ESSL1
         };
 
-        let feature_flags = device.shader_feature_flags();
+        let mut feature_flags = device.shader_feature_flags();
+        // let feature_flags = get_shader_feature_flags(gl_type, texture_external_version, device);
+        // let mut feature_flags = get_shader_feature_flags(gl_type, texture_external_version, device);
+        feature_flags.set(ShaderFeatureFlags::TEXTURE_3D, device.get_capabilities().supports_3d_textures);
+
         let shader_list = get_shader_features(feature_flags);
 
         for _ in 0..IMAGE_BUFFER_KINDS.len() {
@@ -1345,6 +1491,12 @@ impl CompositorShaders {
             yuv_fast_features.push("YUV");
             yuv_fast_features.push("FAST_PATH");
             fast_path_features.push("FAST_PATH");
+
+            if feature_flags.contains(ShaderFeatureFlags::TEXTURE_3D) {
+                yuv_clip_features.push("TEXTURE_3D");
+                yuv_fast_features.push("TEXTURE_3D");
+                fast_path_features.push("TEXTURE_3D");
+            }
 
             let index = Self::get_shader_index(*image_buffer_kind);
 

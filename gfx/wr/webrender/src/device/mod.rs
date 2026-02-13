@@ -25,12 +25,14 @@ use std::ops::{Deref, DerefMut};
 use std::ptr;
 use std::rc::Rc;
 use std::slice;
+use gleam::gl::GLuint;
 use webrender_build::shader::ShaderFeatureFlags;
 #[cfg(feature = "debugger")]
 use crate::internal_types::FastHashSet;
 use crate::internal_types::{RenderTargetInfo, Swizzle, SwizzleSettings};
 use crate::render_api::MemoryReport;
 use self::query::GpuProfiler;
+use crate::renderer::{TextureSampler, LutData, DebandParams};
 
 pub use self::gl::*;
 pub use self::types::*;
@@ -72,6 +74,18 @@ impl GlBackendConfig {
 /// Vertex, instance and texel data are passed as bytes; `Device` offers the
 /// typed versions.
 pub trait GpuBackend {
+    fn generate_3d_texture(
+        &mut self,
+        width: i32,
+        height: i32,
+        depth: i32,
+        data: &[u8],
+    ) -> Result<GLuint, &'static str>;
+
+    fn delete_3d_texture(&self, id: GLuint);
+
+    fn bind_lut(&mut self, lut: LutData);
+
     /// Number of textures created since the last `begin_frame`.
     fn textures_created(&self) -> u32;
 

@@ -265,6 +265,7 @@ class RenderCompositor {
   virtual RefPtr<layers::Fence> GetAndResetReadFence() { return nullptr; }
 
   virtual bool IsPaused() { return false; }
+  virtual nsCString GetCurrentDisplay() { return "Unknown"_ns; }
 
   virtual void MaybeWaitingForPendingReadFence(RenderTextureHost* aTexture) {}
 

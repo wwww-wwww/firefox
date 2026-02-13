@@ -11,6 +11,7 @@
 #include "mozilla/Maybe.h"
 #include "mozilla/webrender/RenderCompositor.h"
 #include "mozilla/webrender/RenderThread.h"
+#include "nsTHashMap.h"
 
 struct IDXGIDevice;
 struct IDXGIFactory;
@@ -123,6 +124,7 @@ class RenderCompositorANGLE final : public RenderCompositor {
                      const wr::ImageFormat& aReadbackFormat,
                      const Range<uint8_t>& aReadbackBuffer,
                      bool* aNeedsYFlip) override;
+  nsCString GetCurrentDisplay() override;
 
  protected:
   bool RecreateNonNativeCompositorSwapChain();
@@ -151,6 +153,8 @@ class RenderCompositorANGLE final : public RenderCompositor {
   EGLConfig mEGLConfig = nullptr;
   EGLSurface mEGLSurface = nullptr;
 
+  void UpdateCurrentDisplay();
+
   bool mUseTripleBuffering = false;
 
   RefPtr<ID3D11Device> mDevice;
@@ -172,6 +176,11 @@ class RenderCompositorANGLE final : public RenderCompositor {
   // Wether we're currently using alpha.
   bool mSwapChainUsingAlpha = false;
   RefPtr<layers::FenceD3D11> mFence;
+
+  nsTHashMap<nsStringHashKey, nsCString> mSzDeviceToSerial;
+  nsString mCurrentDisplay;
+  TimeStamp mLastDisplayCheck;
+  bool mFirstCheck;
 };
 
 }  // namespace wr

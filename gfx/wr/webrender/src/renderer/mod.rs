@@ -117,6 +117,7 @@ mod debug;
 mod external_image;
 mod gpu_buffer;
 mod layer_tree;
+mod lut;
 mod shade;
 mod vertex;
 mod upload;
@@ -133,6 +134,7 @@ pub use gpu_buffer::{GpuBufferHandle, GpuBufferAddress, GpuBufferBuilder, GpuBuf
 pub use gpu_buffer::{GpuBufferDataF, GpuBufferDataI, GpuBufferWriterI};
 use gpu_buffer::{GpuBufferBlockF, GpuBufferBlockI};
 pub use gpu_buffer::{GpuBufferBlockEdge, GpuBufferEdges, PathEdgeBufferBuilder};
+pub use lut::{Lut, LutData, SharedLut, LutError, LutManager};
 
 /// The size of the array of each type of vertex data texture that
 /// is round-robin-ed each frame during bind_frame_data. Doing this
@@ -323,6 +325,7 @@ pub(crate) enum TextureSampler {
     GpuBufferF,
     GpuBufferI,
     PathEdges,
+    Lut,
 }
 
 impl TextureSampler {
@@ -353,6 +356,7 @@ impl Into<TextureSlot> for TextureSampler {
             TextureSampler::GpuBufferF => TextureSlot(9),
             TextureSampler::GpuBufferI => TextureSlot(10),
             TextureSampler::PathEdges => TextureSlot(11),
+            TextureSampler::Lut => TextureSlot(12),
         }
     }
 }
@@ -397,6 +401,31 @@ impl CpuProfile {
             composite_time_ns,
             draw_calls,
         }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct DebandParams {
+    pub grain: f32,
+    pub threshold: f32,
+    pub range: f32,
+}
+
+impl DebandParams {
+    pub fn update(&mut self) {
+        self.grain = static_prefs::pref!("gfx.deband.grain") as f32;
+        self.threshold = static_prefs::pref!("gfx.deband.threshold") as f32;
+        self.range = static_prefs::pref!("gfx.deband.range") as f32;
+    }
+
+    pub fn new() -> DebandParams {
+        let mut params = DebandParams {
+            grain: 64.0,
+            threshold: 48.0,
+            range: 15.0,
+        };
+        params.update();
+        params
     }
 }
 
@@ -735,7 +764,7 @@ pub struct Renderer {
     active_documents: FastHashMap<DocumentId, RenderedDocument>,
 
     shaders: Rc<RefCell<Shaders>>,
-
+    lut_manager: Option<LutManager>,
     max_recorded_profiles: usize,
 
     clear_color: ColorF,
@@ -889,6 +918,7 @@ pub enum RendererError {
     MaxTextureSize,
     SoftwareRasterizer,
     OutOfMemory,
+    Lut(LutError),
 }
 
 /// Flatten a shader build failure into the per-line diagnostics the debugger
@@ -930,6 +960,12 @@ fn shader_diagnostics(error: &ShaderError) -> Vec<ShaderDiagnostic> {
 impl From<ShaderError> for RendererError {
     fn from(err: ShaderError) -> Self {
         RendererError::Shader(err)
+    }
+}
+
+impl From<LutError> for RendererError {
+    fn from(err: LutError) -> Self {
+        RendererError::Lut(err)
     }
 }
 
@@ -1740,6 +1776,8 @@ impl Renderer {
             device_size = None;
         }
 
+        //self.current_deband_params.update();
+
         if let Some(device_size) = device_size {
             // Inform the client that we are starting a composition transaction if native
             // compositing is enabled. This needs to be done early in the frame, so that
@@ -2346,6 +2384,11 @@ impl Renderer {
         // TODO: this probably isn't the best place for this.
         if let Some(ref texture) = self.dither_matrix_texture {
             self.device.bind_texture(TextureSampler::Dither, texture, Swizzle::default());
+        }
+
+        if let Some(ref lut_manager) = self.lut_manager {
+            let current_display_id = self.compositor_config.get_current_display();
+            self.device.bind_lut(lut_manager.get_lut(current_display_id));
         }
     }
 

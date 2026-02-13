@@ -63,7 +63,11 @@ UniquePtr<RenderCompositor> RenderCompositorANGLE::Create(
 RenderCompositorANGLE::RenderCompositorANGLE(
     const RefPtr<widget::CompositorWidget>& aWidget,
     RefPtr<gl::GLContext>&& aGL)
-    : RenderCompositor(aWidget), mGL(aGL) {
+    : RenderCompositor(aWidget),
+      mGL(aGL),
+      mCurrentDisplay(0),
+      mLastDisplayCheck(TimeStamp::NowLoRes()),
+      mFirstCheck(true) {
   MOZ_ASSERT(mGL);
   LOG("RenderCompositorANGLE::RenderCompositorANGLE()");
 }
@@ -183,6 +187,185 @@ HWND RenderCompositorANGLE::GetCompositorHwnd() {
   MOZ_RELEASE_ASSERT(XRE_IsParentProcess());
   // When GPU process does not exist, we do not need to use compositor window.
   return mWidget->AsWindows()->GetHwnd();
+}
+
+// 1. Parses the raw EDID byte buffer for the serial number
+std::string ParseEdidSerialNumber(const std::vector<BYTE>& edid) {
+  if (edid.size() < 128) return "";
+
+  // Check the 4 Detailed Timing Descriptors (offsets 0x36, 0x48, 0x5A, 0x6C)
+  const int descriptorOffsets[4] = {0x36, 0x48, 0x5A, 0x6C};
+  for (int offset : descriptorOffsets) {
+    // Tag 0xFF denotes the Monitor Serial Number (ASCII)
+    if (edid[offset] == 0x00 && edid[offset + 1] == 0x00 &&
+        edid[offset + 2] == 0x00 && edid[offset + 3] == 0xFF) {
+      std::string serial;
+      for (int i = 5; i < 18; ++i) {
+        char c = static_cast<char>(edid[offset + i]);
+        if (c == 0x0A || c == 0x00) break;  // Terminated by newline or null
+        serial += c;
+      }
+
+      // Trim trailing spaces / carriage returns
+      while (!serial.empty() &&
+             (serial.back() == ' ' || serial.back() == '\r' ||
+              serial.back() == '\n')) {
+        serial.pop_back();
+      }
+
+      if (!serial.empty()) return serial;
+    }
+  }
+
+  // Fallback: 32-bit numeric serial number in EDID header (bytes 12..15,
+  // Little-Endian)
+  uint32_t serialNum = static_cast<uint32_t>(edid[12]) |
+                       (static_cast<uint32_t>(edid[13]) << 8) |
+                       (static_cast<uint32_t>(edid[14]) << 16) |
+                       (static_cast<uint32_t>(edid[15]) << 24);
+  if (serialNum != 0) {
+    return std::to_string(serialNum);
+  }
+
+  return "";
+}
+
+// 2. Reads the EDID directly from the registry using monitorDevicePath
+std::vector<BYTE> GetEdidFromDevicePath(const std::wstring& monitorDevicePath) {
+  // Path format:
+  // \\?\DISPLAY#<Model>#<InstanceID>#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}
+  if (monitorDevicePath.empty()) return {};
+
+  std::wstring path = monitorDevicePath;
+  if (path.rfind(L"\\\\?\\", 0) == 0 || path.rfind(L"\\\\.\\", 0) == 0) {
+    path = path.substr(4);
+  }
+
+  // Split by '#'
+  std::vector<std::wstring> parts;
+  std::wstringstream ss(path);
+  std::wstring part;
+  while (std::getline(ss, part, L'#')) {
+    if (!part.empty()) parts.push_back(part);
+  }
+
+  // Needs at least: [0] Enumerator (DISPLAY), [1] Model, [2] Instance ID
+  if (parts.size() < 3) return {};
+
+  std::wstring regPath = L"SYSTEM\\CurrentControlSet\\Enum\\" + parts[0] +
+                         L"\\" + parts[1] + L"\\" + parts[2] +
+                         L"\\Device Parameters";
+
+  HKEY hKey = nullptr;
+  if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, regPath.c_str(), 0, KEY_READ, &hKey) !=
+      ERROR_SUCCESS) {
+    return {};
+  }
+
+  DWORD size = 0;
+  DWORD type = 0;
+  std::vector<BYTE> edid;
+  if (RegQueryValueExW(hKey, L"EDID", nullptr, &type, nullptr, &size) ==
+          ERROR_SUCCESS &&
+      size > 0) {
+    edid.resize(size);
+    if (RegQueryValueExW(hKey, L"EDID", nullptr, &type, edid.data(), &size) !=
+        ERROR_SUCCESS) {
+      edid.clear();
+    }
+  }
+  RegCloseKey(hKey);
+  return edid;
+}
+
+std::string GetMonitorSerialNumber(const MONITORINFOEXW& mi) {
+  UINT32 numPathArrayElements = 0;
+  UINT32 numModeInfoArrayElements = 0;
+
+  std::vector<DISPLAYCONFIG_PATH_INFO> pathInfos;
+  std::vector<DISPLAYCONFIG_MODE_INFO> modeInfos;
+
+  LONG result = ERROR_SUCCESS;
+  do {
+    if (GetDisplayConfigBufferSizes(
+            QDC_ONLY_ACTIVE_PATHS, &numPathArrayElements,
+            &numModeInfoArrayElements) != ERROR_SUCCESS) {
+      return "";
+    }
+    pathInfos.resize(numPathArrayElements);
+    modeInfos.resize(numModeInfoArrayElements);
+
+    result = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &numPathArrayElements,
+                                pathInfos.data(), &numModeInfoArrayElements,
+                                modeInfos.data(), nullptr);
+  } while (result == ERROR_INSUFFICIENT_BUFFER);
+
+  if (result != ERROR_SUCCESS) return "";
+
+  for (const auto& path : pathInfos) {
+    // Match source with mi.szDevice
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME sourceName = {};
+    sourceName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+    sourceName.header.size = sizeof(DISPLAYCONFIG_SOURCE_DEVICE_NAME);
+    sourceName.header.adapterId = path.sourceInfo.adapterId;
+    sourceName.header.id = path.sourceInfo.id;
+
+    if (DisplayConfigGetDeviceInfo(&sourceName.header) != ERROR_SUCCESS) {
+      continue;
+    }
+
+    if (wcscmp(mi.szDevice, sourceName.viewGdiDeviceName) != 0) {
+      continue;
+    }
+
+    // Retrieve physical target name & device path
+    DISPLAYCONFIG_TARGET_DEVICE_NAME targetName = {};
+    targetName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+    targetName.header.size = sizeof(DISPLAYCONFIG_TARGET_DEVICE_NAME);
+    targetName.header.adapterId = path.targetInfo.adapterId;
+    targetName.header.id = path.targetInfo.id;
+
+    if (DisplayConfigGetDeviceInfo(&targetName.header) == ERROR_SUCCESS) {
+      std::vector<BYTE> edid =
+          GetEdidFromDevicePath(targetName.monitorDevicePath);
+      std::string serial = ParseEdidSerialNumber(edid);
+      if (!serial.empty()) {
+        return serial;
+      }
+    }
+  }
+
+  return "Unknown";
+}
+
+void RenderCompositorANGLE::UpdateCurrentDisplay() {
+  if (!StaticPrefs::gfx_3dlut_enable_multimonitor()) {
+    return;
+  }
+
+  auto currentTime = TimeStamp::NowLoRes();
+  auto timeElapsed = currentTime - mLastDisplayCheck;
+  if (!mFirstCheck && timeElapsed.ToMilliseconds() < 500) {
+    return;
+  }
+  mLastDisplayCheck = currentTime;
+  HWND hwnd = GetCompositorHwnd();
+  if (!hwnd) {
+    return;
+  }
+
+  HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  MONITORINFOEXW info;
+  info.cbSize = sizeof(info);
+  GetMonitorInfo(monitor, &info);
+
+  mCurrentDisplay = nsString(info.szDevice);
+  if (!mSzDeviceToSerial.Contains(mCurrentDisplay)) {
+    std::string serial = GetMonitorSerialNumber(info);
+    mSzDeviceToSerial.InsertOrUpdate(mCurrentDisplay, nsCString(serial.c_str()));
+  }
+
+  mFirstCheck = false;
 }
 
 bool RenderCompositorANGLE::CreateSwapChainForHWND() {
@@ -435,6 +618,8 @@ bool RenderCompositorANGLE::BeginFrame() {
     gfxCriticalNote << "Failed to make render context current, can't draw.";
     return false;
   }
+
+  UpdateCurrentDisplay();
 
   return true;
 }
@@ -1028,6 +1213,12 @@ bool RenderCompositorANGLE::MaybeReadback(
   }
 
   return true;
+}
+
+nsCString RenderCompositorANGLE::GetCurrentDisplay() {
+  nsCString unknown = "Unknown"_ns;
+  Maybe<nsCString> str = mSzDeviceToSerial.MaybeGet(mCurrentDisplay);
+  return str.valueOr(unknown);
 }
 
 }  // namespace mozilla::wr

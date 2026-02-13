@@ -50,6 +50,8 @@ use tracy_rs::register_thread_with_profiler;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use malloc_size_of::MallocSizeOfOps;
 
+use crate::renderer::lut::{Lut, SharedLut, LutManager};
+
 /// Use this hint for all vertex data re-initialization. This allows
 /// the driver to better re-use RBOs internally.
 pub const ONE_TIME_USAGE_HINT: VertexUsageHint = VertexUsageHint::Stream;
@@ -333,6 +335,8 @@ pub fn create_webrender_instance(
     notifier: Box<dyn RenderNotifier>,
     mut options: WebRenderOptions,
     shaders: Option<&SharedShaders>,
+    lut: Option<&SharedLut>,
+    luts: String,
 ) -> Result<(Renderer, RenderApiSender), RendererError> {
     if !wr_has_been_initialized() {
         // If the tracy feature is enabled, try to load the shared library
@@ -751,6 +755,17 @@ pub fn create_webrender_instance(
 
     let gpu_profiler = device.create_gpu_profiler(options.enable_gpu_markers);
 
+    let lut_manager =
+    if !is_software && device.get_capabilities().supports_3d_textures {
+        let lut_ref = match lut {
+            Some(lut) => Rc::clone(lut),
+            None => Rc::new(RefCell::new(Lut::new(&mut device, luts)?))
+        };
+        Some(LutManager::new(&lut_ref))
+    } else {
+        None
+    };
+
     let mut renderer = Renderer {
         result_rx,
         api_tx: api_tx.clone(),
@@ -763,6 +778,7 @@ pub fn create_webrender_instance(
         pending_native_surface_updates: Vec::new(),
         pending_shader_updates: Vec::new(),
         shaders,
+        lut_manager: lut_manager,
         debug: debug::LazyInitializedDebugRenderer::new(),
         debug_flags: DebugFlags::empty(),
         path_aa_samples: DEFAULT_PATH_AA_SAMPLES,

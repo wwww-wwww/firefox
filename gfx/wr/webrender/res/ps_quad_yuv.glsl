@@ -21,9 +21,9 @@ flat varying YUV_PRECISION mat3 vRgbFromDebiasedYcbcr;
 // YUV format. Packed in to vector to work around bug 1630356.
 flat varying mediump ivec2 vFormat;
 
-#ifdef SWGL_DRAW_SPAN
+//#ifdef SWGL_DRAW_SPAN
 flat varying mediump int vRescaleFactor;
-#endif
+//#endif
 
 #ifdef WR_VERTEX_SHADER
 
@@ -57,9 +57,9 @@ YuvQuadData fetch_yuv_quad_data(int address) {
 void pattern_vertex(PrimitiveInfo info) {
     YuvQuadData yuv = fetch_yuv_quad_data(info.pattern_input.x);
 
-#ifdef SWGL_DRAW_SPAN
+//#ifdef SWGL_DRAW_SPAN
     vRescaleFactor = yuv.rescale_factor;
-#endif
+//#endif
 
     vYcbcrBias = yuv.ycbcr_bias;
     vRgbFromDebiasedYcbcr = yuv.rgb_from_debiased_ycbcr;
@@ -93,7 +93,7 @@ void pattern_vertex(PrimitiveInfo info) {
 #ifdef WR_FRAGMENT_SHADER
 
 vec4 pattern_fragment(vec4 color) {
-    vec4 yuv_color = sample_yuv(
+    vec4 yuv_color = sample_yuv2(
         vFormat.x,
         vYcbcrBias,
         vRgbFromDebiasedYcbcr,
@@ -103,6 +103,8 @@ vec4 pattern_fragment(vec4 color) {
         vUvBounds_Y,
         vUvBounds_U,
         vUvBounds_V
+        ,vRescaleFactor,
+        YUV_COLOR_SPACE_REC709_NARROW
     );
 
     return color * yuv_color;

@@ -47,6 +47,7 @@ use webrender::{
     RendererStats, SWGLCompositeSurfaceInfo, SceneBuilderHooks, ShaderPrecacheFlags, Shaders, SharedShaders,
     SwapchainMode, TextureCacheConfig, UploadMethod, WebRenderOptions, WindowProperties, WindowVisibility,
     ONE_TIME_USAGE_HINT,
+    SharedLut, Lut,
 };
 use wr_malloc_size_of::MallocSizeOfOps;
 
@@ -1539,6 +1540,8 @@ extern "C" {
         uses_os_layers: &mut bool,
         max_partial_present_rects: &mut usize,
     );
+
+    fn wr_compositor_get_current_display(compositor: *mut c_void) -> *const c_char;
 }
 
 pub struct WrCompositor(*mut c_void);
@@ -1683,6 +1686,14 @@ impl Compositor for WrCompositor {
             let mut visibility: WindowVisibility = Default::default();
             wr_compositor_get_window_visibility(self.0, &mut visibility);
             visibility
+        }
+    }
+
+    fn get_current_display(&self) -> String {
+        unsafe {
+            CStr::from_ptr(wr_compositor_get_current_display(self.0))
+                .to_string_lossy()
+                .into_owned()
         }
     }
 
@@ -1844,6 +1855,8 @@ pub extern "C" fn wr_glyph_raster_thread_delete(thread: *mut WrGlyphRasterThread
     let thread = unsafe { Box::from_raw(thread) };
     thread.0.shut_down();
 }
+/// A wrapper around a strong reference to a Lut object.
+pub struct WrLut(SharedLut);
 
 // Call MakeCurrent before this.
 #[no_mangle]
@@ -1884,6 +1897,8 @@ pub extern "C" fn wr_window_new(
     max_shared_surface_size: i32,
     enable_subpixel_aa: bool,
     limit_sdr_yuv_external_composites: bool,
+    lut: Option<&mut WrLut>,
+    luts: &nsAString,
 ) -> bool {
     assert!(unsafe { is_in_render_thread() });
 
@@ -2062,13 +2077,16 @@ pub extern "C" fn wr_window_new(
         ..Default::default()
     };
 
+    let luts = luts.to_string();
+
     let window_size = DeviceIntSize::new(window_width, window_height);
     let notifier = Box::new(CppNotifier { window_id });
     let backend = GpuBackendConfig::Gl(GlBackendConfig {
         panic_on_error: panic_on_gl_error,
         ..GlBackendConfig::new(gl)
     });
-    let (renderer, sender) = match create_webrender_instance(backend, notifier, opts, shaders.map(|sh| &sh.shaders)) {
+    // let (renderer, sender) = match create_webrender_instance(backend, notifier, opts, shaders.map(|sh| &sh.shaders)) {
+    let (renderer, sender) = match create_webrender_instance(backend, notifier, opts, shaders.map(|sh| &sh.shaders), lut.map(|l| &l.0), luts) {
         Ok((renderer, sender)) => (renderer, sender),
         Err(e) => {
             warn!(" Failed to create a Renderer: {:?}", e);
@@ -4697,4 +4715,59 @@ pub unsafe extern "C" fn wr_program_cache_report_memory(
     size_of_op: VoidPtrToSizeFn,
 ) -> usize {
     (*cache).program_cache.report_memory(size_of_op)
+}
+
+#[cfg(target_os = "windows")]
+fn path_from_str(string: &nsAString) -> PathBuf {
+    use std::os::windows::prelude::*;
+    let string = OsString::from_wide(string.as_ref());
+    PathBuf::from(&string)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn path_from_str(string: &nsAString) -> PathBuf {
+    let string = String::from_utf16(string.as_ref()).unwrap();
+    let string = OsString::from(string);
+    PathBuf::from(&string)
+}
+
+
+// Call MakeCurrent before this.
+#[no_mangle]
+pub extern "C" fn wr_lut_new(
+    gl_context: *mut c_void,
+    luts: &nsAString,
+) -> *mut WrLut {
+    let mut device = wr_device_new(gl_context, None);
+    warn!("Test2");
+    // TODO: why does this need to begin_frame and end_frame?
+    device.begin_frame();
+
+    let lut = Rc::new(RefCell::new(
+        match Lut::new(&mut device, luts.to_string()) {
+            Ok(lut) => lut,
+            Err(e) => {
+                warn!(" Failed to create Lut: {:?}", e);
+                let msg = CString::new(format!("wr_lut_new {:?}", e)).unwrap();
+                unsafe {
+                    gfx_critical_note(msg.as_ptr());
+                }
+                return ptr::null_mut();
+            }
+        },
+    ));
+    info!("Made lut: {:?}", lut.borrow());
+    let lut = WrLut(lut);
+    device.end_frame();
+    Box::into_raw(Box::new(lut))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wr_lut_delete(lut: *mut WrLut, gl_context: *mut c_void) {
+    let mut device = wr_device_new(gl_context, None);
+    let lut = Box::from_raw(lut);
+    if let Ok(lut) = Rc::try_unwrap(lut.0) {
+        lut.into_inner().deinit(&mut device);
+    }
+    // let lut go out of scope and get dropped
 }

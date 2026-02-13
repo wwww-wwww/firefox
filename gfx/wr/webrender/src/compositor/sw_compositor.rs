@@ -2036,4 +2036,8 @@ impl Compositor for SwCompositor {
     fn get_window_visibility(&self) -> WindowVisibility {
         self.compositor.get_window_visibility()
     }
+
+    fn get_current_display(&self) -> String {
+        "Unknown".to_string()
+    }
 }

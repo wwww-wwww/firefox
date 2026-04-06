@@ -407,7 +407,7 @@ RefPtr<ExternalTexture> ExternalTextureSourceClient::GetOrCreateExternalTexture(
 
 ExternalTextureSourceHost::ExternalTextureSourceHost(
     Span<const RawId> aTextureIds, Span<const RawId> aViewIds,
-    gfx::IntSize aSize, gfx::SurfaceFormat aFormat,
+    gfx::IntSize aSize, gfx::SurfaceFormat aFormat, int aBitDepth,
     gfx::YUVRangedColorSpace aColorSpace,
     const std::array<float, 6>& aSampleTransform,
     const std::array<float, 6>& aLoadTransform)
@@ -552,6 +552,7 @@ ExternalTextureSourceHost::CreateFromBufferDesc(
     }
   };
 
+  int bitdepth = 8;
   AutoTArray<RawId, 3> usedTextureIds;
   AutoTArray<RawId, 3> usedViewIds;
   gfx::YUVRangedColorSpace colorSpace;
@@ -593,13 +594,15 @@ ExternalTextureSourceHost::CreateFromBufferDesc(
           layers::ImageDataSerializer::SizeFromBufferDescriptor(aBufferDesc);
       const gfx::IntSize cbCrSize =
           layers::ImageDataSerializer::GetCroppedCbCrSize(aBufferDesc);
-
       ffi::WGPUTextureFormat planeFormat;
       switch (yCbCrDesc.colorDepth()) {
         case gfx::ColorDepth::COLOR_8:
           planeFormat = {ffi::WGPUTextureFormat_R8Unorm};
           break;
         case gfx::ColorDepth::COLOR_10:
+          bitdepth = 10;
+          planeFormat = {ffi::WGPUTextureFormat_R16Unorm};
+          break;
         case gfx::ColorDepth::COLOR_12:
         case gfx::ColorDepth::COLOR_16:
           gfxCriticalNoteOnce << "Unsupported color depth: "
@@ -628,15 +631,15 @@ ExternalTextureSourceHost::CreateFromBufferDesc(
     } break;
   }
 
-  return ExternalTextureSourceHost(usedTextureIds, usedViewIds, aDesc.mSize,
-                                   format, colorSpace, aDesc.mSampleTransform,
-                                   aDesc.mLoadTransform);
+  return ExternalTextureSourceHost(
+      usedTextureIds, usedViewIds, aDesc.mSize, format, bitdepth, colorSpace,
+      aDesc.mSampleTransform, aDesc.mLoadTransform);
 }
 
 /* static */ ExternalTextureSourceHost
 ExternalTextureSourceHost::CreateError() {
   return ExternalTextureSourceHost(
-      {}, {}, gfx::IntSize(0, 0), gfx::SurfaceFormat::R8G8B8A8,
+      {}, {}, gfx::IntSize(0, 0), gfx::SurfaceFormat::R8G8B8A8, 8,
       gfx::YUVRangedColorSpace::GbrIdentity, {}, {});
 }
 
@@ -749,7 +752,7 @@ ExternalTextureSourceHost::CreateFromDXGITextureHost(
     usedViewIds.AppendElement(aDesc.mViewIds[i]);
   }
   ExternalTextureSourceHost source(
-      usedTextureIds, usedViewIds, aDesc.mSize, aTextureHost->mFormat,
+      usedTextureIds, usedViewIds, aDesc.mSize, aTextureHost->mFormat, 8,
       colorSpace, aDesc.mSampleTransform, aDesc.mLoadTransform);
   source.mFenceId = aTextureHost->mDescriptor.fencesHolderId();
   return source;
@@ -818,7 +821,7 @@ ExternalTextureSourceHost::CreateFromDXGIYCbCrTextureHost(
   }
 
   ExternalTextureSourceHost source(
-      aDesc.mTextureIds, aDesc.mViewIds, aDesc.mSize, aTextureHost->GetFormat(),
+      aDesc.mTextureIds, aDesc.mViewIds, aDesc.mSize, aTextureHost->GetFormat(), 8,
       colorSpace, aDesc.mSampleTransform, aDesc.mLoadTransform);
   source.mFenceId = Some(aTextureHost->mDescriptor.fencesHolderId());
   return source;
@@ -958,9 +961,9 @@ ExternalTextureSourceHost::CreateFromMacIOSurfaceTextureHost(
                                            aDesc.mViewIds[i], &viewDesc);
     }
   }
-  return ExternalTextureSourceHost(usedTextureIds, usedViewIds, aDesc.mSize,
-                                   format, colorSpace, aDesc.mSampleTransform,
-                                   aDesc.mLoadTransform);
+  return ExternalTextureSourceHost(
+      usedTextureIds, usedViewIds, aDesc.mSize, format, 8, colorSpace,
+      aDesc.mSampleTransform, aDesc.mLoadTransform);
 #else
   MOZ_CRASH();
 #endif
@@ -968,7 +971,7 @@ ExternalTextureSourceHost::CreateFromMacIOSurfaceTextureHost(
 
 static color::ColorspaceTransform GetColorSpaceTransform(
     gfx::YUVRangedColorSpace aSrcColorSpace,
-    ffi::WGPUPredefinedColorSpace aDestColorSpace) {
+    ffi::WGPUPredefinedColorSpace aDestColorSpace, int bitdepth) {
   const bool rec709GammaAsSrgb =
       StaticPrefs::gfx_color_management_rec709_gamma_as_srgb();
   const bool rec2020GammaAsRec709 =
@@ -1177,7 +1180,23 @@ ExternalTextureSourceHost::GetExternalTextureDescriptor(
   desc.format = MapFormat(mFormat);
 
   auto colorSpaceTransform =
-      GetColorSpaceTransform(mColorSpace, aDestColorSpace);
+      GetColorSpaceTransform(mColorSpace, aDestColorSpace, mBitDepth);
+
+  if (mBitDepth == 10 || mBitDepth == 12) {
+    int mul = 64;
+    if (mBitDepth == 12) {
+      mul = 16;
+    }
+    colorSpaceTransform.srcRgbTfFromSrc.rows[0][0] *= mul;
+    colorSpaceTransform.srcRgbTfFromSrc.rows[0][1] *= mul;
+    colorSpaceTransform.srcRgbTfFromSrc.rows[0][2] *= mul;
+    colorSpaceTransform.srcRgbTfFromSrc.rows[1][0] *= mul;
+    colorSpaceTransform.srcRgbTfFromSrc.rows[1][1] *= mul;
+    colorSpaceTransform.srcRgbTfFromSrc.rows[1][2] *= mul;
+    colorSpaceTransform.srcRgbTfFromSrc.rows[2][0] *= mul;
+    colorSpaceTransform.srcRgbTfFromSrc.rows[2][1] *= mul;
+    colorSpaceTransform.srcRgbTfFromSrc.rows[2][2] *= mul;
+  }
   // Makes a generator for a color::mat that yields its components in
   // column-major order
   auto make_column_major_generator = [](auto mat) {

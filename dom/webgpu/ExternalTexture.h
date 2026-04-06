@@ -238,7 +238,7 @@ class ExternalTextureSourceHost {
  private:
   ExternalTextureSourceHost(Span<const RawId> aTextureIds,
                             Span<const RawId> aViewIds, gfx::IntSize aSize,
-                            gfx::SurfaceFormat aFormat,
+                            gfx::SurfaceFormat aFormat, int aBitDepth,
                             gfx::YUVRangedColorSpace aColorSpace,
                             const std::array<float, 6>& aSampleTransform,
                             const std::array<float, 6>& aLoadTransform);
@@ -275,6 +275,7 @@ class ExternalTextureSourceHost {
   const gfx::IntSize mSize;
   const gfx::SurfaceFormat mFormat;
   const gfx::YUVRangedColorSpace mColorSpace;
+  const int mBitDepth;
   const std::array<float, 6> mSampleTransform;
   const std::array<float, 6> mLoadTransform;
 

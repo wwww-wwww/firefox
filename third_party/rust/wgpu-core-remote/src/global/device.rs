@@ -914,7 +914,7 @@ impl Global {
                 module,
                 entry_point: desc.vertex.stage.entry_point.clone(),
                 constants: desc.vertex.stage.constants.clone(),
-                zero_initialize_workgroup_memory: true,
+                zero_initialize_workgroup_memory: false,
             };
             RenderPipelineVertexProcessor::Vertex(pipeline::VertexState {
                 stage,
@@ -940,7 +940,7 @@ impl Global {
                 module,
                 entry_point: state.stage.entry_point.clone(),
                 constants: state.stage.constants.clone(),
-                zero_initialize_workgroup_memory: true,
+                zero_initialize_workgroup_memory: false,
             };
             Some(pipeline::FragmentState {
                 stage,
@@ -1080,7 +1080,7 @@ impl Global {
             module,
             entry_point: desc.stage.entry_point.clone(),
             constants: desc.stage.constants.clone(),
-            zero_initialize_workgroup_memory: true,
+            zero_initialize_workgroup_memory: false,
         };
 
         let desc = pipeline::ComputePipelineDescriptor {
@@ -1125,7 +1125,7 @@ impl Global {
             module,
             entry_point: desc.stage.entry_point.clone(),
             constants: desc.stage.constants.clone(),
-            zero_initialize_workgroup_memory: true,
+            zero_initialize_workgroup_memory: false,
         };
 
         let desc = pipeline::ComputePipelineDescriptor {

@@ -90,6 +90,8 @@ uint64_t GetLimit(const ffi::WGPULimits& limits, const Limit limit) {
       return limits.max_compute_workgroup_size_z;
     case Limit::MaxComputeWorkgroupsPerDimension:
       return limits.max_compute_workgroups_per_dimension;
+    case Limit::MaxImmediateSize:
+      return limits.max_immediate_size;
   }
   MOZ_CRASH("Bad Limit");
 }
@@ -201,6 +203,9 @@ void SetLimit(ffi::WGPULimits* const limits, const Limit limit,
       return;
     case Limit::MaxComputeWorkgroupsPerDimension:
       limits->max_compute_workgroups_per_dimension = val;
+      return;
+    case Limit::MaxImmediateSize:
+      limits->max_immediate_size = val;
       return;
   }
   MOZ_CRASH("Bad Limit");

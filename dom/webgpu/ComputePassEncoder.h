@@ -6,6 +6,7 @@
 #define GPU_ComputePassEncoder_H_
 
 #include "ObjectModel.h"
+#include "mozilla/dom/BufferSourceBindingFwd.h"
 #include "mozilla/dom/TypedArray.h"
 #include "mozilla/webgpu/CanvasContext.h"
 
@@ -57,6 +58,11 @@ class ComputePassEncoder final : public nsWrapperCache,
                     const dom::Uint32Array& aDynamicOffsetsData,
                     uint64_t aDynamicOffsetsDataStart,
                     uint64_t aDynamicOffsetsDataLength, ErrorResult& aRv);
+  void SetImmediates(
+      uint32_t aRangeOffset,
+      const dom::AllowSharedBufferSource& aData,
+      uint64_t aDataOffset, const dom::Optional<uint64_t>& aSize,
+      ErrorResult& aRv);
   // self
   void SetPipeline(const ComputePipeline& aPipeline);
 

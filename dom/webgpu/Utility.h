@@ -5,6 +5,7 @@
 #ifndef GPU_UTIL_H_
 #define GPU_UTIL_H_
 
+#include "mozilla/dom/BufferSourceBindingFwd.h"
 #include "mozilla/dom/TypedArray.h"
 #include "mozilla/dom/WebGPUBinding.h"
 #include "mozilla/webgpu/WebGPUTypes.h"
@@ -83,6 +84,14 @@ ffi::WGPUPredefinedColorSpace ConvertPredefinedColorSpace(
 mozilla::Maybe<mozilla::Buffer<uint32_t>> GetDynamicOffsetsFromArray(
     const dom::Uint32Array& aDynamicOffsetsData,
     uint64_t aDynamicOffsetsDataStart, uint64_t aDynamicOffsetsDataLength,
+    ErrorResult& aRv);
+
+// Extracts the bytes selected by `aDataOffset` and `aSize` (in elements for
+// typed arrays, bytes otherwise) as used by `setImmediates`. Returns Nothing
+// and throws on `aRv` if the range is invalid.
+mozilla::Maybe<nsTArray<uint8_t>> GetImmediateData(
+    const dom::AllowSharedBufferSource& aData,
+    uint64_t aDataOffset, const dom::Optional<uint64_t>& aSize,
     ErrorResult& aRv);
 
 }  // namespace webgpu

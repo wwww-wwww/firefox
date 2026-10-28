@@ -127,6 +127,21 @@ pub unsafe extern "C" fn wgpu_client_render_pass_encoder_set_bind_group(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn wgpu_client_render_pass_encoder_set_immediates(
+    client: &Client,
+    encoder_id: id::RenderPassEncoderId,
+    range_offset: u32,
+    data: FfiSlice<'_, u8>,
+) {
+    let command = RenderPassEncoderCommand::BindingCommand(BindingCommand::SetImmediates {
+        range_offset,
+        data: unsafe { data.as_slice() }.to_vec(),
+    });
+    let message = Message::RenderPassEncoder(encoder_id, command);
+    client.queue_message(&message);
+}
+
+#[no_mangle]
 pub extern "C" fn wgpu_client_render_pass_encoder_set_pipeline(
     client: &Client,
     encoder_id: id::RenderPassEncoderId,
@@ -311,6 +326,21 @@ pub unsafe extern "C" fn wgpu_client_compute_pass_encoder_set_bind_group(
         index,
         bind_group,
         dynamic_offsets: unsafe { dynamic_offsets.as_slice() }.to_vec(),
+    });
+    let message = Message::ComputePassEncoder(encoder_id, command);
+    client.queue_message(&message);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wgpu_client_compute_pass_encoder_set_immediates(
+    client: &Client,
+    encoder_id: id::ComputePassEncoderId,
+    range_offset: u32,
+    data: FfiSlice<'_, u8>,
+) {
+    let command = ComputePassEncoderCommand::BindingCommand(BindingCommand::SetImmediates {
+        range_offset,
+        data: unsafe { data.as_slice() }.to_vec(),
     });
     let message = Message::ComputePassEncoder(encoder_id, command);
     client.queue_message(&message);

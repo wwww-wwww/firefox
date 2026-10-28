@@ -64,6 +64,19 @@ void RenderBundleEncoder::SetBindGroup(
   }
 }
 
+void RenderBundleEncoder::SetImmediates(
+    uint32_t aRangeOffset,
+    const dom::AllowSharedBufferSource& aData,
+    uint64_t aDataOffset, const dom::Optional<uint64_t>& aSize,
+    ErrorResult& aRv) {
+  auto bytes = GetImmediateData(aData, aDataOffset, aSize, aRv);
+  if (bytes.isSome()) {
+    ffi::wgpu_client_render_bundle_encoder_set_immediates(
+        GetClient(), GetId(), aRangeOffset,
+        {bytes->Elements(), bytes->Length()});
+  }
+}
+
 void RenderBundleEncoder::SetPipeline(const RenderPipeline& aPipeline) {
   ffi::wgpu_client_render_bundle_encoder_set_pipeline(GetClient(), GetId(),
                                                       aPipeline.GetId());

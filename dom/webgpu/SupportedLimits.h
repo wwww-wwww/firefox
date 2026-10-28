@@ -52,7 +52,8 @@ enum class Limit : uint8_t {
   MaxComputeWorkgroupSizeY,
   MaxComputeWorkgroupSizeZ,
   MaxComputeWorkgroupsPerDimension,
-  _LAST = MaxComputeWorkgroupsPerDimension,
+  MaxImmediateSize,
+  _LAST = MaxImmediateSize,
 };
 
 uint64_t GetLimit(const ffi::WGPULimits&, Limit);
@@ -103,6 +104,7 @@ class SupportedLimits final : public nsWrapperCache, public ChildOf<Adapter> {
   _(MaxComputeWorkgroupSizeY)
   _(MaxComputeWorkgroupSizeZ)
   _(MaxComputeWorkgroupsPerDimension)
+  _(MaxImmediateSize)
 
 #undef _
 

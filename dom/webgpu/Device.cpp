@@ -472,6 +472,7 @@ already_AddRefed<PipelineLayout> Device::CreatePipelineLayout(
   desc.label = label.Get();
   desc.bind_group_layouts = {bindGroupLayouts.Elements(),
                              bindGroupLayouts.Length()};
+  desc.immediate_size = aDesc.mImmediateSize;
 
   RawId id =
       ffi::wgpu_client_create_pipeline_layout(GetClient(), GetId(), &desc);

@@ -433,6 +433,8 @@ static std::string_view ToJsKey(const Limit limit) {
       return "maxComputeWorkgroupSizeZ";
     case Limit::MaxComputeWorkgroupsPerDimension:
       return "maxComputeWorkgroupsPerDimension";
+    case Limit::MaxImmediateSize:
+      return "maxImmediateSize";
   }
   MOZ_CRASH("Bad Limit");
 }

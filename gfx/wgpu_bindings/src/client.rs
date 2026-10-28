@@ -289,6 +289,7 @@ pub struct FfiBindGroupDescriptor<'a> {
 pub struct FfiPipelineLayoutDescriptor<'a> {
     label: Option<&'a nsACString>,
     bind_group_layouts: FfiSlice<'a, Option<id::BindGroupLayoutId>>,
+    immediate_size: u32,
 }
 
 #[repr(C)]
@@ -456,12 +457,7 @@ pub extern "C" fn wgpu_client_instance_get_wgsl_language_feature(
     buffer: &mut nsstring::nsCString,
     index: usize,
 ) {
-    // TODO(Bug 2005059): Exclude `ImmediateAddressSpace` until we expose the
-    // rest of the immediates API.
-    let extensions = ImplementedLanguageExtension::all()
-        .iter()
-        .filter(|ext| !matches!(ext, ImplementedLanguageExtension::ImmediateAddressSpace))
-        .collect::<Vec<_>>();
+    let extensions = ImplementedLanguageExtension::all();
     match extensions.get(index) {
         Some(some) => buffer.write_str(some.to_ident()).unwrap(),
         None => (),
@@ -1288,6 +1284,21 @@ pub unsafe extern "C" fn wgpu_client_render_bundle_encoder_set_bind_group(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn wgpu_client_render_bundle_encoder_set_immediates(
+    client: &Client,
+    encoder_id: id::RenderBundleEncoderId,
+    range_offset: u32,
+    data: FfiSlice<'_, u8>,
+) {
+    let command = RenderBundleEncoderCommand::BindingCommand(BindingCommand::SetImmediates {
+        range_offset,
+        data: unsafe { data.as_slice() }.to_vec(),
+    });
+    let message = Message::RenderBundleEncoder(encoder_id, command);
+    client.queue_message(&message);
+}
+
+#[no_mangle]
 pub extern "C" fn wgpu_client_render_bundle_encoder_set_pipeline(
     client: &Client,
     encoder_id: id::RenderBundleEncoderId,
@@ -1765,7 +1776,7 @@ pub unsafe extern "C" fn wgpu_client_create_pipeline_layout(
     let wgpu_desc = PipelineLayoutDescriptor {
         label,
         bind_group_layouts: Cow::Borrowed(unsafe { desc.bind_group_layouts.as_slice() }),
-        immediate_size: 0,
+        immediate_size: desc.immediate_size,
     };
 
     let action = DeviceAction::CreatePipelineLayout(id, wgpu_desc);

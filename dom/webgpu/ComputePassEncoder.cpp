@@ -61,6 +61,19 @@ void ComputePassEncoder::SetBindGroup(
   }
 }
 
+void ComputePassEncoder::SetImmediates(
+    uint32_t aRangeOffset,
+    const dom::AllowSharedBufferSource& aData,
+    uint64_t aDataOffset, const dom::Optional<uint64_t>& aSize,
+    ErrorResult& aRv) {
+  auto bytes = GetImmediateData(aData, aDataOffset, aSize, aRv);
+  if (bytes.isSome()) {
+    ffi::wgpu_client_compute_pass_encoder_set_immediates(
+        GetClient(), GetId(), aRangeOffset,
+        {bytes->Elements(), bytes->Length()});
+  }
+}
+
 void ComputePassEncoder::SetPipeline(const ComputePipeline& aPipeline) {
   ffi::wgpu_client_compute_pass_encoder_set_pipeline(GetClient(), GetId(),
                                                      aPipeline.GetId());

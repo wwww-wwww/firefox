@@ -5,6 +5,8 @@
 #include "Utility.h"
 
 #include "mozilla/dom/BindingUtils.h"
+#include "mozilla/dom/BufferSourceBinding.h"
+#include "mozilla/dom/UnionTypes.h"
 #include "mozilla/dom/TypedArray.h"
 #include "mozilla/dom/WebGPUBinding.h"
 #include "mozilla/webgpu/WebGPUTypes.h"
@@ -692,6 +694,51 @@ mozilla::Maybe<mozilla::Buffer<uint32_t>> GetDynamicOffsetsFromArray(
   }
 
   return dynamicOffsets;
+}
+
+mozilla::Maybe<nsTArray<uint8_t>> GetImmediateData(
+    const dom::AllowSharedBufferSource& aData,
+    uint64_t aDataOffset, const dom::Optional<uint64_t>& aSize,
+    ErrorResult& aRv) {
+  size_t elementByteSize = 1;
+  if (aData.IsArrayBufferView()) {
+    auto type = aData.GetAsArrayBufferView().Type();
+    if (type != JS::Scalar::MaxTypedArrayViewType) {
+      elementByteSize = byteSize(type);
+    }
+  }
+  Maybe<nsTArray<uint8_t>> result;
+  dom::ProcessTypedArraysFixed(aData, [&](const Span<const uint8_t>& aBytes) {
+    const uint64_t byteLength = aBytes.Length();
+    const auto checkedOffset =
+        CheckedInt<uint64_t>(aDataOffset) * elementByteSize;
+    if (!checkedOffset.isValid() || checkedOffset.value() > byteLength) {
+      aRv.ThrowOperationError("dataOffset x element size is out of range");
+      return;
+    }
+    const uint64_t offset = checkedOffset.value();
+    uint64_t size;
+    if (aSize.WasPassed()) {
+      const auto checkedSize =
+          CheckedInt<uint64_t>(aSize.Value()) * elementByteSize;
+      if (!checkedSize.isValid()) {
+        aRv.ThrowOperationError("size x element size overflows");
+        return;
+      }
+      size = checkedSize.value();
+    } else {
+      size = byteLength - offset;
+    }
+    const auto checkedEnd = CheckedInt<uint64_t>(offset) + size;
+    if (!checkedEnd.isValid() || checkedEnd.value() > byteLength) {
+      aRv.ThrowOperationError("data range is out of bounds");
+      return;
+    }
+    nsTArray<uint8_t> bytes;
+    bytes.AppendElements(aBytes.Elements() + offset, size);
+    result.emplace(std::move(bytes));
+  });
+  return result;
 }
 
 namespace ffi {

@@ -174,6 +174,7 @@
 #endif
 @BINPATH@/@DLL_PREFIX@lgpllibs@DLL_SUFFIX@
 @BINPATH@/@DLL_PREFIX@gkcodecs@DLL_SUFFIX@
+@BINPATH@/@DLL_PREFIX@dawn@DLL_SUFFIX@
 @BINPATH@/@DLL_PREFIX@mozavutil@DLL_SUFFIX@
 @BINPATH@/@DLL_PREFIX@mozavcodec@DLL_SUFFIX@
 @BINPATH@/@DLL_PREFIX@mozinference@DLL_SUFFIX@
@@ -210,6 +211,7 @@
 
 #ifdef MOZ_DXCOMPILER
 @BINPATH@/@MOZ_DXC_DLL_NAME@
+@BINPATH@/dxil.dll
 #endif
 
 ; Bundled stub PDFs handed to the OS "Open with" picker by the

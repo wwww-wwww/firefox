@@ -32,6 +32,7 @@ DIRS += [
     "config",
     "webrender_bindings",
     "wgpu_bindings",
+    "dawn",
     "skia",
 ]
 

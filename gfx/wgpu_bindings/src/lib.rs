@@ -17,6 +17,11 @@ use wgpu_core_remote_types::{
 
 pub mod client;
 pub mod command;
+mod dawn_commands;
+mod dawn_convert;
+mod dawn_resources;
+mod dawn_server;
+mod dawn_sys;
 pub mod error;
 pub mod server;
 pub mod telemetry;
@@ -242,8 +247,8 @@ pub struct RemoteTextureTxnId(u64);
 #[derive(Copy, Clone, Debug)]
 #[cfg(target_os = "windows")]
 pub struct FfiLUID {
-    low_part: core::ffi::c_ulong,
-    high_part: core::ffi::c_long,
+    pub(crate) low_part: core::ffi::c_ulong,
+    pub(crate) high_part: core::ffi::c_long,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

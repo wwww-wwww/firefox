@@ -169,6 +169,11 @@ class WebGPUParent final : public PWebGPUParent, public SupportsWeakPtr {
  private:
   virtual ~WebGPUParent();
   void MaintainDevices();
+  // Polls frequently while the backend has outstanding asynchronous work so
+  // completion (e.g. onSubmittedWorkDone) is not delayed to the next
+  // MaintainDevices tick.
+  void FastPoll();
+  void StartFastPollIfNeeded();
 
   /* Return a `MappedRangeGuard` for the `aSize` bytes at offset
    * `aStart` within `aBufferId`, or `Nothing` on failure.
@@ -183,6 +188,7 @@ class WebGPUParent final : public PWebGPUParent, public SupportsWeakPtr {
 
   UniquePtr<ffi::WGPUGlobal> mContext;
   base::RepeatingTimer<WebGPUParent> mTimer;
+  base::RepeatingTimer<WebGPUParent> mFastPollTimer;
 
   /// Associated presentation data for each swapchain.
   std::unordered_map<layers::RemoteTextureOwnerId, RefPtr<PresentationData>,

@@ -6408,6 +6408,14 @@
   mirror: always
   rust: true
 
+# Use Dawn instead of wgpu-core as the WebGPU implementation in the parent
+# process. Read once when the WebGPU parent actor is created.
+- name: dom.webgpu.use-dawn
+  type: bool
+  value: true
+  mirror: once
+  rust: true
+
 # Whether to pass labels to the hardware abstraction layer. This is only useful when
 # inspecting a WebGPU workload in a GPU debugging tool like renderdoc. Enabling it
 # exposes poorly tested driver API surfaces so it should not be enabled by default.

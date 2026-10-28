@@ -4,6 +4,8 @@
 
 #include "WebGPUChild.h"
 
+#include <algorithm>
+
 #include <utility>
 
 #include "Adapter.h"
@@ -165,7 +167,7 @@ void wgpu_child_resolve_create_pipeline_promise(WGPUWebGPUChildPtr aChild,
                                                 bool aIsValidationError,
                                                 const nsCString* aError) {
   auto* c = static_cast<WebGPUChild*>(aChild);
-  auto pending_promise = c->DequeueCreatePipelinePromise();
+  auto pending_promise = c->DequeueCreatePipelinePromise(aPipelineId, aIsRenderPipeline);
 
   MOZ_RELEASE_ASSERT(pending_promise.pipeline_id == aPipelineId);
   MOZ_RELEASE_ASSERT(pending_promise.is_render_pipeline == aIsRenderPipeline);
@@ -509,11 +511,17 @@ PendingPopErrorScopePromise WebGPUChild::DequeuePopErrorScopePromise() {
   return promise;
 }
 
-PendingCreatePipelinePromise WebGPUChild::DequeueCreatePipelinePromise() {
+PendingCreatePipelinePromise WebGPUChild::DequeueCreatePipelinePromise(
+    RawId aPipelineId, bool aIsRenderPipeline) {
+  // Pipelines may finish compiling out of order.
   auto& promises = mPendingCreatePipelinePromises;
-  MOZ_RELEASE_ASSERT(!promises.empty());
-  auto promise = std::move(promises.front());
-  promises.pop_front();
+  auto it = std::find_if(promises.begin(), promises.end(), [&](const auto& p) {
+    return p.pipeline_id == aPipelineId &&
+           p.is_render_pipeline == aIsRenderPipeline;
+  });
+  MOZ_RELEASE_ASSERT(it != promises.end());
+  auto promise = std::move(*it);
+  promises.erase(it);
   return promise;
 }
 

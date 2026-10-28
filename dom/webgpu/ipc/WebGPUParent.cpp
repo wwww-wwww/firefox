@@ -37,6 +37,7 @@
 namespace mozilla::webgpu {
 
 const uint64_t POLL_TIME_MS = 100;
+const uint64_t FAST_POLL_TIME_MS = 1;
 
 static mozilla::LazyLogModule sLogger("WebGPU");
 
@@ -460,6 +461,22 @@ WebGPUParent::~WebGPUParent() = default;
 
 void WebGPUParent::MaintainDevices() {
   ffi::wgpu_server_poll_all_devices(mContext.get(), false);
+  StartFastPollIfNeeded();
+}
+
+void WebGPUParent::FastPoll() {
+  ffi::wgpu_server_poll_all_devices(mContext.get(), false);
+  if (!ffi::wgpu_server_has_pending_events(mContext.get())) {
+    mFastPollTimer.Stop();
+  }
+}
+
+void WebGPUParent::StartFastPollIfNeeded() {
+  if (mContext && !mFastPollTimer.IsRunning() &&
+      ffi::wgpu_server_has_pending_events(mContext.get())) {
+    mFastPollTimer.Start(base::TimeDelta::FromMilliseconds(FAST_POLL_TIME_MS),
+                         this, &WebGPUParent::FastPoll);
+  }
 }
 
 void WebGPUParent::PostAdapterRequestDevice(RawId aDeviceId) {
@@ -1333,6 +1350,7 @@ void WebGPUParent::SwapChainDrop(const layers::RemoteTextureOwnerId& aOwnerId,
 
 void WebGPUParent::ActorDestroy(ActorDestroyReason aWhy) {
   mTimer.Stop();
+  mFastPollTimer.Stop();
   mPresentationDataMap.clear();
   if (mRemoteTextureOwner) {
     mRemoteTextureOwner->UnregisterAllTextureOwners();
@@ -1376,6 +1394,8 @@ ipc::IPCResult WebGPUParent::RecvMessages(
                             shmem_mapping_slices);
 
   mTempMappings.clear();
+
+  StartFastPollIfNeeded();
 
   return IPC_OK();
 }

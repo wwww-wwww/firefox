@@ -190,7 +190,8 @@ class WebGPUChild final : public PWebGPUChild {
   PendingRequestAdapterPromise DequeueRequestAdapterPromise();
   PendingRequestDevicePromise DequeueRequestDevicePromise();
   PendingPopErrorScopePromise DequeuePopErrorScopePromise();
-  PendingCreatePipelinePromise DequeueCreatePipelinePromise();
+  PendingCreatePipelinePromise DequeueCreatePipelinePromise(
+      RawId aPipelineId, bool aIsRenderPipeline);
   PendingCreateShaderModulePromise DequeueCreateShaderModulePromise();
   PendingBufferMapPromise DequeueBufferMapPromise(RawId id);
   RefPtr<dom::Promise> DequeueOnSubmittedWorkDonePromise(RawId id);

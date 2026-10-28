@@ -3311,8 +3311,14 @@ void gfxPlatform::InitWebGPUConfig() {
       StaticPrefs::GetPrefDefault_dom_webgpu_external_texture_enabled());
   if (!IsGfxInfoStatusOkay(nsIGfxInfo::FEATURE_WEBGPU_EXTERNAL_TEXTURE,
                            &message, failureId)) {
-    featureExternalTexture.Disable(FeatureStatus::Blocklisted, message.get(),
-                                   failureId);
+    if (StaticPrefs::gfx_webgpu_ignore_blocklist_AtStartup()) {
+      featureExternalTexture.UserForceEnable(
+          "Ignoring blocklist entry because gfx.webgpu.ignore-blocklist is "
+          "true.");
+    } else {
+      featureExternalTexture.Disable(FeatureStatus::Blocklisted, message.get(),
+                                     failureId);
+    }
   }
 #if !defined(XP_WIN) && !defined(XP_MACOSX)
   featureExternalTexture.ForceDisable(

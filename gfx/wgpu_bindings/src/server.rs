@@ -66,7 +66,7 @@ use ash::{khr, vk};
 pub const MAX_BUFFER_SIZE: wgt::BufferAddress = (1u64 << 31) - 4;
 
 // Mesa has issues with height/depth that don't fit in a 16 bits signed integers.
-const MAX_TEXTURE_EXTENT: u32 = i16::MAX as u32;
+pub(crate) const MAX_TEXTURE_EXTENT: u32 = i16::MAX as u32;
 // We have to restrict the number of bindings for any given resource type so that
 // the sum of these limits multiplied by the number of shader stages fits
 // maxBindingsPerBindGroup (1000). This restriction is arbitrary and is likely to
@@ -127,7 +127,7 @@ fn unsupported_dmabuf_extensions(
         .collect()
 }
 
-fn restrict_limits(limits: wgt::Limits) -> wgt::Limits {
+pub(crate) fn restrict_limits(limits: wgt::Limits) -> wgt::Limits {
     let wgt::Limits {
         max_texture_dimension_1d,
         max_texture_dimension_2d,
@@ -269,7 +269,7 @@ fn restrict_limits(limits: wgt::Limits) -> wgt::Limits {
 /// Opaque pointer to `mozilla::webgpu::WebGPUParent`.
 #[derive(Debug, Clone, Copy)]
 #[repr(transparent)]
-pub struct WebGPUParentPtr(*mut core::ffi::c_void);
+pub struct WebGPUParentPtr(pub(crate) *mut core::ffi::c_void);
 
 /// An owning handle to a C++ `mozilla::WeakPtr<mozilla::webgpu::WebGPUParent>`.
 ///
@@ -302,6 +302,9 @@ impl Drop for WebGPUParentWeakPtr {
 pub struct Global {
     owner: WebGPUParentPtr,
     global: wgpu_core_remote::global::Global,
+
+    /// The Dawn backend, used instead of `global` when `dom.webgpu.use-dawn` is set.
+    pub(crate) dawn: Option<crate::dawn_server::DawnServer>,
 
     /// Swap chain texture descriptors.
     ///
@@ -376,9 +379,15 @@ pub extern "C" fn wgpu_server_new(owner: WebGPUParentPtr) -> *mut Global {
         },
         Some(build_telemetry_struct()),
     );
+    let dawn = if static_prefs::pref!("dom.webgpu.use-dawn") {
+        crate::dawn_server::DawnServer::new()
+    } else {
+        None
+    };
     let global = Global {
         owner,
         global,
+        dawn,
         swap_chain_configs: Mutex::new(HashMap::new()),
     };
     Box::into_raw(Box::new(global))
@@ -395,8 +404,19 @@ pub unsafe extern "C" fn wgpu_server_delete(global: *mut Global) {
     let _ = unsafe { Box::from_raw(global) };
 }
 
+/// Whether the Dawn backend has asynchronous operations whose completion
+/// has not been delivered yet, so the caller should poll again soon.
+#[no_mangle]
+pub extern "C" fn wgpu_server_has_pending_events(global: &Global) -> bool {
+    global.dawn.as_ref().is_some_and(|d| d.events.has_waiting())
+}
+
 #[no_mangle]
 pub extern "C" fn wgpu_server_poll_all_devices(global: &Global, force_wait: bool) {
+    if let Some(dawn) = &global.dawn {
+        dawn.poll_all(global.owner, force_wait);
+        return;
+    }
     global.poll_all_devices(force_wait).unwrap();
 }
 
@@ -406,6 +426,10 @@ pub extern "C" fn wgpu_server_device_poll(
     device_id: id::DeviceId,
     force_wait: bool,
 ) {
+    if let Some(dawn) = &global.dawn {
+        dawn.poll_all(global.owner, force_wait);
+        return;
+    }
     let maintain = if force_wait {
         wgt::PollType::Wait {
             submission_index: None,
@@ -911,6 +935,9 @@ pub extern "C" fn wgpu_server_device_create_buffer(
         mapped_at_creation: false,
     };
 
+    if let Some(dawn) = &global.dawn {
+        return dawn.create_buffer_checked(device_id, buffer_id, &desc);
+    }
     global.device_push_error_scope(device_id, ErrorFilter::Validation);
     global.device_push_error_scope(device_id, ErrorFilter::OutOfMemory);
     global.device_create_buffer(device_id, &desc, buffer_id);
@@ -1014,6 +1041,13 @@ pub enum HostMap {
 }
 
 impl HostMap {
+    pub(crate) fn to_wgc(&self) -> wgt::MapMode {
+        match self {
+            HostMap::Read => wgt::MapMode::Read,
+            HostMap::Write => wgt::MapMode::Write,
+        }
+    }
+
     fn to_wgrt(&self) -> wgpu_core_remote_types::MapMode {
         match self {
             HostMap::Read => wgpu_core_remote_types::MapMode::READ,
@@ -1034,6 +1068,10 @@ pub unsafe extern "C" fn wgpu_server_buffer_map(
     map_mode: HostMap,
     closure: BufferMapClosure,
 ) {
+    if let Some(dawn) = &global.dawn {
+        dawn.buffer_map_async(buffer_id, map_mode.to_wgc(), start, size, closure, false);
+        return;
+    }
     // Create a one-shot channel to carry the map result from the
     // `buffer_map_async` callback to this thread.
     let (map_result_sender, map_result_receiver) = futures_channel::oneshot::channel();
@@ -1081,6 +1119,19 @@ pub extern "C" fn wgpu_server_buffer_map_blocking(
     size: wgt::BufferAddress,
     map_mode: HostMap,
 ) -> BufferMapAsyncStatus {
+    if let Some(dawn) = &global.dawn {
+        extern "C" fn ignore(_: *mut u8, _: BufferMapAsyncStatus) {}
+        let closure = BufferMapClosure {
+            callback: ignore,
+            user_data: core::ptr::null_mut(),
+        };
+        let status =
+            dawn.buffer_map_async(buffer_id, map_mode.to_wgc(), offset, size, closure, true);
+        return match status {
+            Some(s) => crate::dawn_server::buffer_map_status(s),
+            None => BufferMapAsyncStatus::Error,
+        };
+    }
     // Arrange to pass the map status back to this function. The whole Arc/OnceLock
     // song and dance is required because `buffer_map_async` assumes that the
     // poll might happen on another thread.
@@ -1160,6 +1211,20 @@ pub unsafe extern "C" fn wgpu_server_buffer_get_mapped_range(
     start: wgt::BufferAddress,
     size: wgt::BufferAddress,
 ) -> BufferMappingResult {
+    if let Some(dawn) = &global.dawn {
+        return match dawn.buffer_mapped_range(buffer_id, start, Some(size)) {
+            Some((ptr, length)) => BufferMappingResult {
+                ptr,
+                length,
+                core_mapping: crate::dawn_server::new_mapping_token(),
+            },
+            None => BufferMappingResult {
+                core_mapping: core::ptr::null_mut(),
+                ptr: core::ptr::null_mut(),
+                length: 0,
+            },
+        };
+    }
     match global.buffer_get_mapped_range(buffer_id, start, Some(size)) {
         Ok(mapping) => BufferMappingResult {
             ptr: mapping.ptr().as_ptr(),
@@ -1194,6 +1259,9 @@ pub unsafe extern "C" fn wgpu_server_buffer_mapping_destroy(
     mapping: *mut wgc::resource::BufferMapping,
 ) {
     assert!(!mapping.is_null());
+    if crate::dawn_server::free_mapping_token(mapping) {
+        return;
+    }
     // Safety: this function's contract requires that `mapping` is
     // valid and created by `Box::into_raw`.
     drop(unsafe { Box::from_raw(mapping) });
@@ -1201,6 +1269,9 @@ pub unsafe extern "C" fn wgpu_server_buffer_mapping_destroy(
 
 #[no_mangle]
 pub extern "C" fn wgpu_server_buffer_unmap(global: &Global, buffer_id: id::BufferId) {
+    if let Some(dawn) = &global.dawn {
+        return dawn.buffer_unmap(buffer_id);
+    }
     global.buffer_unmap(buffer_id)
 }
 
@@ -1211,16 +1282,25 @@ pub unsafe extern "C" fn wgpu_server_device_create_texture(
     id_in: id::TextureId,
     desc: &FfiTextureDescriptor,
 ) {
+    if let Some(dawn) = &global.dawn {
+        return dawn.create_texture(device_id, id_in, &desc.to_wgpu(), false);
+    }
     global.device_create_texture(device_id, &desc.to_wgpu(), id_in);
 }
 
 #[no_mangle]
 pub extern "C" fn wgpu_server_texture_destroy(global: &Global, id: id::TextureId) {
+    if let Some(dawn) = &global.dawn {
+        return dawn.texture_destroy(id);
+    }
     global.texture_destroy(id);
 }
 
 #[no_mangle]
 pub extern "C" fn wgpu_server_texture_drop(global: &Global, id: id::TextureId) {
+    if let Some(dawn) = &global.dawn {
+        return dawn.texture_remove(id);
+    }
     global.texture_remove(id);
 }
 
@@ -1246,11 +1326,17 @@ pub unsafe extern "C" fn wgpu_server_texture_create_view(
         usage: Some(desc.usage),
         swizzle: Default::default(),
     };
+    if let Some(dawn) = &global.dawn {
+        return dawn.texture_create_view(texture_id, id_in, &desc);
+    }
     global.texture_create_view(texture_id, &desc, id_in);
 }
 
 #[no_mangle]
 pub extern "C" fn wgpu_server_texture_view_drop(global: &Global, id: id::TextureViewId) {
+    if let Some(dawn) = &global.dawn {
+        return dawn.texture_view_remove(id);
+    }
     global.texture_view_remove(id);
 }
 
@@ -1261,6 +1347,9 @@ pub extern "C" fn wgpu_server_get_device_fence_handle(
     global: &Global,
     device_id: id::DeviceId,
 ) -> *mut core::ffi::c_void {
+    if global.dawn.is_some() {
+        return core::ptr::null_mut();
+    }
     let device = global.resolve_device_id(device_id);
 
     let dx12_device = unsafe { device.clone().as_hal::<wgc::api::Dx12>() }
@@ -2710,6 +2799,7 @@ pub unsafe extern "C" fn wgpu_server_messages(
 ) {
     let serialized_messages = unsafe { serialized_messages.as_slice() };
     let data_buffers = unsafe { data_buffers.as_slice() };
+    let _flush = FlushOnDrop(global);
 
     use bincode::Options;
     let options = bincode::DefaultOptions::new()
@@ -2802,6 +2892,15 @@ unsafe fn process_message(
     message: Message<'static>,
 ) {
     let response_byte_buf = &mut ByteBuf::new();
+
+    let message = if let Some(dawn) = &global.dawn {
+        match unsafe { dawn.process_message(global, data_buffers, shmem_mappings, message) } {
+            Some(unhandled) => unhandled,
+            None => return,
+        }
+    } else {
+        message
+    };
 
     match message {
         Message::RequestAdapter { adapter_id, desc } => {
@@ -3075,7 +3174,11 @@ unsafe fn process_message(
                 ),));
             }
 
-            let res = global.device_validate_texture_descriptor(device_id, &sanitized_desc);
+            let res = if global.dawn.is_some() {
+                None
+            } else {
+                global.device_validate_texture_descriptor(device_id, &sanitized_desc)
+            };
 
             // In order to support `getCurrentTexture()` on invalid canvas configurations,
             // we store the configuration even when it is not valid.
@@ -3236,6 +3339,19 @@ pub extern "C" fn wgpu_server_submit_copy_texture_to_buffer(
     dst_buffer_id: id::BufferId,
     dst_buffer_bytes_per_row: u32,
 ) -> bool {
+    if let Some(dawn) = &global.dawn {
+        return dawn.submit_copy_texture_to_buffer(
+            device_id,
+            queue_id,
+            command_encoder_id,
+            command_buffer_id,
+            src_texture_id,
+            src_texture_width,
+            src_texture_height,
+            dst_buffer_id,
+            dst_buffer_bytes_per_row,
+        );
+    }
     global.device_push_error_scope(device_id, ErrorFilter::Validation);
     global.device_create_command_encoder(
         device_id,
@@ -3303,6 +3419,10 @@ pub unsafe extern "C" fn wgpu_server_queue_write_texture(
 ) {
     let data = unsafe { data.as_slice() };
     let data_layout = data_layout.into_wgt();
+    if let Some(dawn) = &global.dawn {
+        dawn.queue_write_texture(queue_id, destination, data, &data_layout, size);
+        return;
+    }
     global.device_push_error_scope(device_id, ErrorFilter::Validation);
     global.queue_write_texture(queue_id, destination, data, &data_layout, size);
     let error = global.device_pop_error_scope(device_id).unwrap();
@@ -3384,6 +3504,11 @@ pub unsafe extern "C" fn wgpu_server_queue_submit(
     command_buffer_ids: FfiSlice<'_, id::CommandBufferId>,
     signal_semaphores: FfiSlice<'_, VkSemaphoreHandle>,
 ) -> u64 {
+    if let Some(dawn) = &global.dawn {
+        let _ = signal_semaphores;
+        return dawn.queue_submit(queue_id, unsafe { command_buffer_ids.as_slice() });
+    }
+
     let submission_index_opt =
         global.queue_submit(queue_id, unsafe { command_buffer_ids.as_slice() });
 
@@ -3476,6 +3601,9 @@ pub extern "C" fn wgpu_vksemaphore_create_signal_semaphore(
 
 #[no_mangle]
 pub extern "C" fn wgpu_server_buffer_drop(global: &Global, self_id: id::BufferId) {
+    if let Some(dawn) = &global.dawn {
+        return dawn.buffer_remove(self_id);
+    }
     global.buffer_remove(self_id);
 }
 
@@ -3491,6 +3619,14 @@ pub unsafe extern "C" fn wgpu_server_device_import_texture_from_d3d11_resource(
     handle: *mut core::ffi::c_void,
 ) {
     let desc = desc.to_wgpu();
+
+    if let Some(dawn) = &global.dawn {
+        if !dawn.import_shared_texture(device_id, id_in, &desc, handle) {
+            let msg = CString::new("Dawn: importing shared texture failed").unwrap();
+            gfx_critical_note(msg.as_ptr());
+        }
+        return;
+    }
 
     global.create_texture_with_imported_d3d11_resource(
         device_id,
@@ -3515,6 +3651,10 @@ pub unsafe extern "C" fn wgpu_server_device_wait_fence_from_shared_handle(
     fence_value: u64,
 ) -> bool {
     use wgc::resource::ParentDevice as _;
+
+    if let Some(dawn) = &global.dawn {
+        return dawn.wait_shared_fence(queue_id, fence_handle, fence_value);
+    }
 
     let queue = global.resolve_queue_id(queue_id);
     let device = queue.device().clone();
@@ -3721,4 +3861,185 @@ mod macos {
             None
         }
     }
+}
+
+/// Delivers pending Dawn events once a batch of messages has been processed.
+struct FlushOnDrop<'a>(&'a Global);
+
+impl Drop for FlushOnDrop<'_> {
+    fn drop(&mut self) {
+        if let Some(dawn) = &self.0.dawn {
+            dawn.flush_events(self.0.owner);
+        }
+    }
+}
+
+impl Global {
+    pub(crate) fn owner(&self) -> WebGPUParentPtr {
+        self.owner
+    }
+
+    pub(crate) fn swap_chain_config(
+        &self,
+        id: SwapChainId,
+    ) -> Option<TextureDescriptor<'static>> {
+        self.swap_chain_configs.lock().unwrap().get(&id).cloned()
+    }
+}
+
+pub(crate) fn external_texture_source_descriptor<'a>(
+    parent: WebGPUParentPtr,
+    source: crate::ExternalTextureSourceId,
+    color_space: crate::PredefinedColorSpace,
+) -> crate::ExternalTextureDescriptorFromSource<'a> {
+    unsafe {
+        wgpu_parent_external_texture_source_get_external_texture_descriptor(
+            parent,
+            source,
+            color_space,
+        )
+    }
+}
+
+pub(crate) fn send_server_message(parent: WebGPUParentPtr, message: &ServerMessage<'_>) {
+    let mut byte_buf = make_byte_buf(message);
+    unsafe { wgpu_parent_send_server_message(parent, &mut byte_buf) };
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn get_compositor_device_luid(out: &mut crate::FfiLUID) -> bool {
+    unsafe { wgpu_parent_get_compositor_device_luid(out) }
+}
+
+pub(crate) fn post_request_device(parent: WebGPUParentPtr, device_id: id::DeviceId) {
+    unsafe { wgpu_parent_post_request_device(parent, device_id) }
+}
+
+pub(crate) fn build_buffer_map_closure(
+    parent: WebGPUParentPtr,
+    device_id: id::DeviceId,
+    buffer_id: id::BufferId,
+    mode: HostMap,
+    offset: u64,
+    size: u64,
+) -> BufferMapClosure {
+    unsafe { wgpu_parent_build_buffer_map_closure(parent, device_id, buffer_id, mode, offset, size) }
+}
+
+pub(crate) fn build_submitted_work_done_closure(
+    parent: WebGPUParentPtr,
+    queue_id: id::QueueId,
+) -> SubmittedWorkDoneClosure {
+    unsafe { wgpu_parent_build_submitted_work_done_closure(parent, queue_id) }
+}
+
+pub(crate) fn parent_buffer_unmap(
+    parent: WebGPUParentPtr,
+    device_id: id::DeviceId,
+    buffer_id: id::BufferId,
+    flush: bool,
+) {
+    unsafe { wgpu_parent_buffer_unmap(parent, device_id, buffer_id, flush) }
+}
+
+pub(crate) fn parent_queue_submit(
+    parent: WebGPUParentPtr,
+    queue_id: id::QueueId,
+    command_buffers: &[id::CommandBufferId],
+    textures: &[id::TextureId],
+    sources: &[crate::ExternalTextureSourceId],
+) {
+    unsafe {
+        wgpu_parent_queue_submit(
+            parent,
+            queue_id,
+            command_buffers.as_ptr(),
+            command_buffers.len(),
+            textures.as_ptr(),
+            textures.len(),
+            sources.as_ptr(),
+            sources.len(),
+        )
+    }
+}
+
+pub(crate) fn dealloc_buffer_shmem(parent: WebGPUParentPtr, id: id::BufferId) {
+    unsafe { wgpu_server_dealloc_buffer_shmem(parent, id) }
+}
+
+pub(crate) fn remove_shared_texture(parent: WebGPUParentPtr, id: id::TextureId) {
+    unsafe { wgpu_server_remove_shared_texture(parent, id) }
+}
+
+pub(crate) fn destroy_external_texture_source(
+    parent: WebGPUParentPtr,
+    id: crate::ExternalTextureSourceId,
+) {
+    unsafe { wgpu_parent_destroy_external_texture_source(parent, id) }
+}
+
+pub(crate) fn drop_external_texture_source(
+    parent: WebGPUParentPtr,
+    id: crate::ExternalTextureSourceId,
+) {
+    unsafe { wgpu_parent_drop_external_texture_source(parent, id) }
+}
+
+pub(crate) fn pre_device_drop(parent: WebGPUParentPtr, id: id::DeviceId) {
+    unsafe { wgpu_server_pre_device_drop(parent, id) }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn set_buffer_map_data(
+    parent: WebGPUParentPtr,
+    device_id: id::DeviceId,
+    buffer_id: id::BufferId,
+    has_map_flags: bool,
+    mapped_offset: u64,
+    mapped_size: u64,
+    is_mapped: bool,
+    shmem_index: usize,
+) {
+    unsafe {
+        wgpu_server_set_buffer_map_data(
+            parent,
+            device_id,
+            buffer_id,
+            has_map_flags,
+            mapped_offset,
+            mapped_size,
+            is_mapped,
+            shmem_index,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ensure_shared_texture_for_readback(
+    parent: WebGPUParentPtr,
+    swap_chain_id: SwapChainId,
+    device_id: id::DeviceId,
+    texture_id: id::TextureId,
+    width: u32,
+    height: u32,
+    format: wgt::TextureFormat,
+    usage: wgt::TextureUsages,
+) {
+    unsafe {
+        wgpu_server_ensure_shared_texture_for_readback(
+            parent,
+            swap_chain_id,
+            device_id,
+            texture_id,
+            width,
+            height,
+            format,
+            usage,
+        )
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn wgpu_server_is_dawn(global: &Global) -> bool {
+    global.dawn.is_some()
 }

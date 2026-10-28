@@ -492,7 +492,7 @@ ExternalTextureSourceHost::CreateFromBufferDesc(
     WebGPUParent* aParent, RawId aDeviceId, RawId aQueueId,
     const ExternalTextureSourceDescriptor& aDesc,
     const layers::BufferDescriptor& aBufferDesc, Span<uint8_t> aBuffer) {
-  const gfx::SurfaceFormat format =
+  gfx::SurfaceFormat format =
       layers::ImageDataSerializer::FormatFromBufferDescriptor(aBufferDesc);
   // Creates a texture and view for a single plane, and writes the provided data
   // to the texture.
@@ -612,15 +612,48 @@ ExternalTextureSourceHost::CreateFromBufferDesc(
 
       createPlane(aDesc.mTextureIds[0], aDesc.mViewIds[0], planeFormat, ySize,
                   aBuffer.from(yCbCrDesc.yOffset()), yCbCrDesc.yStride());
-      createPlane(aDesc.mTextureIds[1], aDesc.mViewIds[1], planeFormat,
-                  cbCrSize, aBuffer.from(yCbCrDesc.cbOffset()),
-                  yCbCrDesc.cbCrStride());
-      createPlane(aDesc.mTextureIds[2], aDesc.mViewIds[2], planeFormat,
-                  cbCrSize, aBuffer.from(yCbCrDesc.crOffset()),
-                  yCbCrDesc.cbCrStride());
-      usedTextureIds.AppendElements(aDesc.mTextureIds.data(),
-                                    aDesc.mTextureIds.size());
-      usedViewIds.AppendElements(aDesc.mViewIds.data(), aDesc.mViewIds.size());
+      if (ffi::wgpu_server_is_dawn(aParent->GetContext())) {
+        // Dawn external textures take at most two planes, so interleave Cb and
+        // Cr into a single NV12 style plane.
+        if (bitdepth != 8) {
+          gfxCriticalNoteOnce << "Unsupported color depth for Dawn";
+          return CreateError();
+        }
+        const size_t width = cbCrSize.width;
+        const size_t height = cbCrSize.height;
+        nsTArray<uint8_t> interleaved;
+        interleaved.SetLength(width * 2 * height);
+        const uint8_t* cb = aBuffer.from(yCbCrDesc.cbOffset()).data();
+        const uint8_t* cr = aBuffer.from(yCbCrDesc.crOffset()).data();
+        for (size_t y = 0; y < height; y++) {
+          uint8_t* dst = interleaved.Elements() + y * width * 2;
+          const uint8_t* cbRow = cb + y * yCbCrDesc.cbCrStride();
+          const uint8_t* crRow = cr + y * yCbCrDesc.cbCrStride();
+          for (size_t x = 0; x < width; x++) {
+            dst[x * 2] = cbRow[x];
+            dst[x * 2 + 1] = crRow[x];
+          }
+        }
+        createPlane(aDesc.mTextureIds[1], aDesc.mViewIds[1],
+                    {ffi::WGPUTextureFormat_Rg8Unorm}, cbCrSize,
+                    Span<uint8_t>(interleaved), width * 2);
+        usedTextureIds.AppendElement(aDesc.mTextureIds[0]);
+        usedTextureIds.AppendElement(aDesc.mTextureIds[1]);
+        usedViewIds.AppendElement(aDesc.mViewIds[0]);
+        usedViewIds.AppendElement(aDesc.mViewIds[1]);
+        format = gfx::SurfaceFormat::NV12;
+      } else {
+        createPlane(aDesc.mTextureIds[1], aDesc.mViewIds[1], planeFormat,
+                    cbCrSize, aBuffer.from(yCbCrDesc.cbOffset()),
+                    yCbCrDesc.cbCrStride());
+        createPlane(aDesc.mTextureIds[2], aDesc.mViewIds[2], planeFormat,
+                    cbCrSize, aBuffer.from(yCbCrDesc.crOffset()),
+                    yCbCrDesc.cbCrStride());
+        usedTextureIds.AppendElements(aDesc.mTextureIds.data(),
+                                      aDesc.mTextureIds.size());
+        usedViewIds.AppendElements(aDesc.mViewIds.data(),
+                                   aDesc.mViewIds.size());
+      }
       colorSpace = gfx::ToYUVRangedColorSpace(yCbCrDesc.yUVColorSpace(),
                                               yCbCrDesc.colorRange(),
                                               yCbCrDesc.transferFunction());

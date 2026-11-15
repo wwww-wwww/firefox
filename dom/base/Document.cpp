@@ -15017,11 +15017,11 @@ void Document::CancelFrameRequestCallback(uint32_t aHandle) {
 }
 
 void Document::ScheduleVideoFrameCallbacks(HTMLVideoElement* aElement) {
-  const bool wasEmpty = mFrameRequestManager.IsEmpty();
+  // This can be called while the refresh driver is running frame request
+  // callbacks, so always schedule rather than relying on the list having been
+  // empty.
   mFrameRequestManager.Schedule(aElement);
-  if (wasEmpty) {
-    MaybeScheduleFrameRequestCallbacks();
-  }
+  MaybeScheduleFrameRequestCallbacks();
 }
 
 void Document::CancelVideoFrameCallbacks(HTMLVideoElement* aElement) {

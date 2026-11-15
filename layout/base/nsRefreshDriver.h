@@ -289,6 +289,13 @@ class nsRefreshDriver final : public mozilla::layers::TransactionIdAllocator,
    */
   static mozilla::Maybe<mozilla::TimeStamp> GetNextTickHint();
 
+  /**
+   * Returns when content painted by the current refresh, or by the next one if
+   * called outside of a refresh, is expected to be displayed. Returns nothing
+   * if this refresh driver isn't ticking at its regular rate.
+   */
+  mozilla::Maybe<mozilla::TimeStamp> GetPaintDisplayTimeHint();
+
   static bool IsRegularRateTimerTicking();
 
   static void DispatchIdleTaskAfterTickUnlessExists(mozilla::Task* aTask);

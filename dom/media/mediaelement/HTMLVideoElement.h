@@ -5,6 +5,7 @@
 #ifndef mozilla_dom_HTMLVideoElement_h
 #define mozilla_dom_HTMLVideoElement_h
 
+#include "ImageContainer.h"
 #include "ImageTypes.h"
 #include "Units.h"
 #include "mozilla/ErrorResult.h"
@@ -234,9 +235,24 @@ class HTMLVideoElement final : public HTMLMediaElement {
     return !mVideoFrameRequestManager.IsEmpty();
   }
 
+  bool FillVideoFrameMetadata(const layers::ImageContainer::OwningImage& aImage,
+                              VideoFrameCallbackMetadata& aMd);
+
+  // Matches ImageComposite::BIAS_TIME_MS.
+  static constexpr double kSelectionBiasMs = 1.0;
+  // The paint display time the last frame selection was for, the bias, in
+  // milliseconds subtracted from frame times, used for it, and the bias for
+  // the next one.
+  TimeStamp mSelectionTarget;
+  double mSelectionBias = 0;
+  double mNextSelectionBias = 0;
+  layers::ContainerFrameID mSelectedFrameID = layers::kContainerFrameID_Invalid;
+  layers::ImageContainer::ProducerID mSelectedProducerID = 0;
+
   VideoFrameRequestManager mVideoFrameRequestManager;
   layers::ContainerFrameID mLastPresentedFrameID =
       layers::kContainerFrameID_Invalid;
+  layers::ImageContainer::ProducerID mLastPresentedProducerID = 0;
   uint32_t mPresentedFrames = 0;
 
  public:
@@ -245,12 +261,22 @@ class HTMLVideoElement final : public HTMLMediaElement {
   void CancelVideoFrameCallback(uint32_t aHandle);
   // Returns false if the video element is not ready and callbacks shouldn't
   // be fired (yet).
+  // Fills in everything but aMd.mPresentationTime, including
+  // mExpectedDisplayTime, the time the frame is picked for.
   [[nodiscard]] bool WillFireVideoFrameCallbacks(
-      const TimeStamp& aNowTime, const Maybe<TimeStamp>& aNextTickTime,
       VideoFrameCallbackMetadata& aMd);
+  // Picks the frame for when content painted now is displayed, as the
+  // compositor does for the video itself. Returns the time picked for in
+  // aTarget.
+  Maybe<layers::ImageContainer::OwningImage> SelectFrame(
+      TimeStamp* aTarget = nullptr);
   VideoFrameRequestManager& FrameRequestManager() {
     return mVideoFrameRequestManager;
   }
+  MOZ_CAN_RUN_SCRIPT void FireVideoFrameCallbacks(
+      DOMHighResTimeStamp aNow, const VideoFrameCallbackMetadata& aMd);
+  // Schedules a refresh driver check for the next unreported frame.
+  void ScheduleNextFrameDelivery();
   void FinishedVideoFrameRequestCallbacks();
 
  private:

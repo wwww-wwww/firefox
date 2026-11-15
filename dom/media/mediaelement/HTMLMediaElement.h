@@ -746,6 +746,11 @@ class HTMLMediaElement : public nsGenericHTMLElement,
   // via drawImage().
   already_AddRefed<layers::Image> GetCurrentImage();
 
+  // When content painted now is expected to be displayed, if the refresh
+  // driver is ticking. The current video frame is picked for that time, so that
+  // it matches what the compositor shows for the video itself at that point.
+  Maybe<TimeStamp> PaintDisplayTimeHint() const;
+
   already_AddRefed<DOMMediaStream> GetSrcObject() const;
   void SetSrcObject(DOMMediaStream& aValue);
   void SetSrcObject(DOMMediaStream* aValue);

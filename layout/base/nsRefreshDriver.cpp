@@ -2088,7 +2088,6 @@ void nsRefreshDriver::RunVideoFrameCallbacks(
   // For each fully active Document in docs, for each associated video element
   // for that Document, run the video frame request callbacks passing now as the
   // timestamp.
-  Maybe<TimeStamp> nextTickHint;
   for (Document* doc : aDocs) {
     nsTArray<RefPtr<HTMLVideoElement>> videoElms;
     doc->TakeVideoFrameRequestCallbacks(videoElms);
@@ -2097,17 +2096,9 @@ void nsRefreshDriver::RunVideoFrameCallbacks(
     }
 
     DOMHighResTimeStamp timeStamp = 0;
-    DOMHighResTimeStamp nextTickTimeStamp = 0;
     if (auto* innerWindow = doc->GetInnerWindow()) {
       if (Performance* perf = innerWindow->GetPerformance()) {
-        if (!nextTickHint) {
-          nextTickHint = GetNextTickHint();
-        }
         timeStamp = perf->TimeStampToDOMHighResForRendering(aNowTime);
-        nextTickTimeStamp =
-            nextTickHint
-                ? perf->TimeStampToDOMHighResForRendering(*nextTickHint)
-                : timeStamp;
       }
       // else window is partially torn down already
     }
@@ -2124,34 +2115,15 @@ void nsRefreshDriver::RunVideoFrameCallbacks(
       // frame to present.
       metadata.mPresentationTime = timeStamp;
 
-      // Expected display time is our best estimate of when the video frame we
-      // are submitting for compositing this cycle is shown to the user's eye.
-      // This will generally be when the next vsync triggers, assuming we do
-      // not fall behind on compositing.
-      metadata.mExpectedDisplayTime = nextTickTimeStamp;
-
       // WillFireVideoFrameCallbacks is responsible for populating the rest
       // of the metadata fields. If it is not ready, or there has been no
       // change, it will not populate metadata and will return false.
-      if (!videoElm->WillFireVideoFrameCallbacks(aNowTime, nextTickHint,
-                                                 metadata)) {
+      if (!videoElm->WillFireVideoFrameCallbacks(metadata)) {
+        videoElm->ScheduleNextFrameDelivery();
         continue;
       }
 
-      VideoFrameRequestManager::FiringCallbacks callbacks(
-          videoElm->FrameRequestManager());
-
-      for (auto& callback : callbacks.mList) {
-        if (callback.mCancelled) {
-          continue;
-        }
-
-        // MOZ_KnownLive is OK, because the stack FiringCallbacks keeps callback
-        // alive and the mCallback strong reference can't be mutated by the
-        // call.
-        LogVideoFrameRequestCallback::Run run(callback.mCallback);
-        MOZ_KnownLive(callback.mCallback)->Call(timeStamp, metadata);
-      }
+      MOZ_KnownLive(videoElm)->FireVideoFrameCallbacks(timeStamp, metadata);
     }
   }
 }
@@ -3049,6 +3021,20 @@ Maybe<TimeStamp> nsRefreshDriver::GetNextTickHint() {
     }
   }
   return hint;
+}
+
+Maybe<TimeStamp> nsRefreshDriver::GetPaintDisplayTimeHint() {
+  MOZ_ASSERT(NS_IsMainThread());
+  if (!mActiveTimer || mThrottled) {
+    return Nothing();
+  }
+  const TimeDuration rate = mActiveTimer->GetTimerRate();
+  TimeStamp paintTime = mMostRecentRefresh;
+  if (!mInRefresh) {
+    paintTime =
+        std::max(mActiveTimer->MostRecentRefresh() + rate, TimeStamp::Now());
+  }
+  return Some(paintTime + rate);
 }
 
 /* static */

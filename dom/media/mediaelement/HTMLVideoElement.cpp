@@ -230,11 +230,7 @@ void HTMLVideoElement::Invalidate(ImageSizeChanged aImageSizeChanged,
     return;
   }
 
-  if (RefPtr<ImageContainer> imageContainer = GetImageContainer()) {
-    if (imageContainer->HasCurrentImage()) {
-      OwnerDoc()->ScheduleVideoFrameCallbacks(this);
-    }
-  }
+  ScheduleNextFrameDelivery();
 }
 
 bool HTMLVideoElement::ParseAttribute(int32_t aNamespaceID, nsAtom* aAttribute,
@@ -815,59 +811,115 @@ void HTMLVideoElement::UpdateAutoplayAfterVisibilityChange(bool aSync) {
 void HTMLVideoElement::OnVisibilityChange(Visibility aNewVisibility) {
   HTMLMediaElement::OnVisibilityChange(aNewVisibility);
   UpdateAutoplayAfterVisibilityChange(/* aSync = */ false);
+  ScheduleNextFrameDelivery();
 }
 
 void HTMLVideoElement::ResetState() {
   HTMLMediaElement::ResetState();
   mLastPresentedFrameID = layers::kContainerFrameID_Invalid;
+  mSelectionTarget = TimeStamp();
+  mSelectionBias = 0;
+  mNextSelectionBias = 0;
+  mSelectedFrameID = layers::kContainerFrameID_Invalid;
+  mSelectedProducerID = 0;
 }
 
 bool HTMLVideoElement::WillFireVideoFrameCallbacks(
-    const TimeStamp& aNowTime, const Maybe<TimeStamp>& aNextTickTime,
     VideoFrameCallbackMetadata& aMd) {
-  // Attempt to find the next image to be presented on this tick. Note that
-  // composited will be accurate only if the element is visible.
-  AutoTArray<ImageContainer::OwningImage, 4> images;
-  if (RefPtr<layers::ImageContainer> container = GetImageContainer()) {
-    container->GetCurrentImages(&images);
-  }
-
-  // If we did not find any current images, we must have fired too early, or we
-  // are in the process of shutting down. Wait for the next invalidation.
-  if (images.IsEmpty()) {
+  // Report the frame that GetCurrentImage() returns during this refresh, so
+  // that it matches what drawImage() and importExternalTexture() use in the
+  // callbacks, and what is displayed when their results are.
+  TimeStamp target;
+  Maybe<ImageContainer::OwningImage> selected = SelectFrame(&target);
+  if (!selected) {
     return false;
   }
 
-  // We are guaranteed that the images are in timestamp order. It is possible we
-  // are already behind if the compositor notifications have not been processed
-  // yet, so as per the standard, this is a best effort attempt at synchronizing
-  // with the state of the GPU process.
-  const ImageContainer::OwningImage* selected = nullptr;
-  bool composited = false;
-  for (const auto& image : images) {
-    if (image.mTimeStamp <= aNowTime) {
-      // Image should already have been composited. Because we might not be in
-      // the display list, we cannot rely upon its mComposited status, and
-      // should just assume it has indeed been composited.
-      selected = &image;
-      composited = true;
-    } else if (!aNextTickTime || image.mTimeStamp <= aNextTickTime.ref()) {
-      // Image should be the next to be composited. mComposited will be false
-      // if the compositor hasn't rendered the frame yet or notified us of the
-      // render yet, but it is in progress. If it is true, then we know the
-      // next vsync will display the frame.
-      selected = &image;
-      composited = false;
-    } else {
-      // Image is for a future composition.
-      break;
+  aMd.mExpectedDisplayTime = aMd.mPresentationTime;
+  if (auto* win = OwnerDoc()->GetInnerWindow()) {
+    if (Performance* perf = win->GetPerformance()) {
+      aMd.mExpectedDisplayTime =
+          std::max(aMd.mPresentationTime,
+                   perf->TimeStampToDOMHighResForRendering(target));
     }
   }
+  return FillVideoFrameMetadata(*selected, aMd);
+}
 
-  // If all of the available images are for future compositions, we must have
-  // fired too early. Wait for the next invalidation.
-  if (!selected || selected->mFrameID == layers::kContainerFrameID_Invalid ||
-      selected->mFrameID == mLastPresentedFrameID) {
+Maybe<ImageContainer::OwningImage> HTMLVideoElement::SelectFrame(
+    TimeStamp* aTarget) {
+  RefPtr<ImageContainer> container = GetImageContainer();
+  if (!container) {
+    return Nothing();
+  }
+  AutoTArray<ImageContainer::OwningImage, 4> images;
+  container->GetCurrentImages(&images);
+  if (images.IsEmpty()) {
+    return Nothing();
+  }
+
+  const Maybe<TimeStamp> hint = PaintDisplayTimeHint();
+  const TimeStamp target = hint ? *hint : TimeStamp::Now();
+  if (aTarget) {
+    *aTarget = target;
+  }
+
+  // The bias only changes between paints, so that every caller during one
+  // paint picks the same frame.
+  const bool newTarget = hint && target != mSelectionTarget;
+  if (newTarget) {
+    mSelectionTarget = target;
+    mSelectionBias = mNextSelectionBias;
+  }
+  const TimeDuration bias =
+      hint ? TimeDuration::FromMilliseconds(mSelectionBias) : TimeDuration();
+
+  size_t index = 0;
+  while (index + 1 < images.Length() &&
+         images[index + 1].mTimeStamp - bias <= target) {
+    ++index;
+  }
+  const ImageContainer::OwningImage& selected = images[index];
+
+  if (newTarget) {
+    // As in ImageComposite::UpdateBias(): when frame times fall close to the
+    // times frames are displayed at, timing jitter would make the choice flip,
+    // repeating one frame and skipping the next. Bias frame times away from
+    // the display time to keep the choice consistent.
+    const TimeDuration threshold = TimeDuration::FromMilliseconds(1.5);
+    auto isNear = [&](const TimeStamp& aTime) {
+      return !aTime.IsNull() && aTime - target < threshold &&
+             target - aTime < threshold;
+    };
+    const bool frameChanged = selected.mFrameID != mSelectedFrameID ||
+                              selected.mProducerID != mSelectedProducerID;
+    if (selected.mTimeStamp.IsNull()) {
+      mNextSelectionBias = 0;
+    } else if (isNear(selected.mTimeStamp)) {
+      mNextSelectionBias = kSelectionBiasMs;
+    } else if (index + 1 < images.Length() &&
+               isNear(images[index + 1].mTimeStamp)) {
+      mNextSelectionBias = -kSelectionBiasMs;
+    } else if (frameChanged) {
+      mNextSelectionBias = 0;
+    }
+    mSelectedFrameID = selected.mFrameID;
+    mSelectedProducerID = selected.mProducerID;
+  }
+  return Some(selected);
+}
+
+bool HTMLVideoElement::FillVideoFrameMetadata(
+    const ImageContainer::OwningImage& aImage,
+    VideoFrameCallbackMetadata& aMd) {
+  const ImageContainer::OwningImage* selected = &aImage;
+  // Frame IDs only increase for a given producer, so an older ID means the
+  // frame has already been reported or superseded.
+  const bool sameProducer =
+      mLastPresentedFrameID != layers::kContainerFrameID_Invalid &&
+      selected->mProducerID == mLastPresentedProducerID;
+  if (selected->mFrameID == layers::kContainerFrameID_Invalid ||
+      (sameProducer && selected->mFrameID <= mLastPresentedFrameID)) {
     return false;
   }
 
@@ -877,13 +929,6 @@ bool HTMLVideoElement::WillFireVideoFrameCallbacks(
   gfx::IntSize frameSize = selected->mImage->GetSize();
   if (NS_WARN_IF(frameSize.IsEmpty())) {
     return false;
-  }
-
-  // If we have already displayed the expected frame, we need to make the
-  // display time match the presentation time to indicate it is already
-  // complete.
-  if (composited) {
-    aMd.mExpectedDisplayTime = aMd.mPresentationTime;
   }
 
   MOZ_ASSERT(!frameSize.IsEmpty());
@@ -963,11 +1008,16 @@ bool HTMLVideoElement::WillFireVideoFrameCallbacks(
   // will typically use the difference between the current frame and the last
   // presented via the callback, but otherwise assume a single frame due to the
   // seek.
-  mPresentedFrames +=
-      selected->mFrameID > 1 && selected->mFrameID > mLastPresentedFrameID
-          ? selected->mFrameID - mLastPresentedFrameID
-          : 1;
+  if (sameProducer) {
+    mPresentedFrames += selected->mFrameID - mLastPresentedFrameID;
+  } else if (mLastPresentedFrameID == layers::kContainerFrameID_Invalid &&
+             selected->mFrameID > 1) {
+    mPresentedFrames += selected->mFrameID;
+  } else {
+    mPresentedFrames += 1;
+  }
   mLastPresentedFrameID = selected->mFrameID;
+  mLastPresentedProducerID = selected->mProducerID;
 
   // Presented frames is a bit of a misnomer from a rendering perspective,
   // because we still need to advance regardless of composition. Video elements
@@ -988,8 +1038,47 @@ void HTMLVideoElement::FinishedVideoFrameRequestCallbacks() {
   // or not we have scheduled more. If we did not, then we need to notify the
   // decoder, because it may be the only thing keeping the decoder fully active.
   if (!HasPendingCallbacks()) {
+    ScheduleNextFrameDelivery();
     NotifyDecoderActivityChanges();
   }
+}
+
+void HTMLVideoElement::FireVideoFrameCallbacks(
+    DOMHighResTimeStamp aNow, const VideoFrameCallbackMetadata& aMd) {
+  VideoFrameRequestManager::FiringCallbacks callbacks(
+      mVideoFrameRequestManager);
+
+  for (auto& callback : callbacks.mList) {
+    if (callback.mCancelled) {
+      continue;
+    }
+
+    // MOZ_KnownLive is OK, because the stack FiringCallbacks keeps callback
+    // alive and the mCallback strong reference can't be mutated by the call.
+    LogVideoFrameRequestCallback::Run run(callback.mCallback);
+    MOZ_KnownLive(callback.mCallback)->Call(aNow, aMd);
+  }
+}
+
+void HTMLVideoElement::ScheduleNextFrameDelivery() {
+  if (!HasPendingCallbacks()) {
+    return;
+  }
+  // Check at every refresh while there is a frame that hasn't been reported,
+  // as it may be the one selected then. Otherwise, wait for Invalidate().
+  RefPtr<ImageContainer> container = GetImageContainer();
+  if (!container) {
+    return;
+  }
+  AutoTArray<ImageContainer::OwningImage, 4> images;
+  container->GetCurrentImages(&images);
+  if (images.IsEmpty() ||
+      images.LastElement().mFrameID == layers::kContainerFrameID_Invalid ||
+      (images.LastElement().mProducerID == mLastPresentedProducerID &&
+       images.LastElement().mFrameID <= mLastPresentedFrameID)) {
+    return;
+  }
+  OwnerDoc()->ScheduleVideoFrameCallbacks(this);
 }
 
 uint32_t HTMLVideoElement::RequestVideoFrameCallback(
@@ -1000,11 +1089,13 @@ uint32_t HTMLVideoElement::RequestVideoFrameCallback(
   if (!hasPending && HasPendingCallbacks()) {
     NotifyDecoderActivityChanges();
   }
+  ScheduleNextFrameDelivery();
   return handle;
 }
 
 void HTMLVideoElement::CancelVideoFrameCallback(uint32_t aHandle) {
   if (mVideoFrameRequestManager.Cancel(aHandle) && !HasPendingCallbacks()) {
+    ScheduleNextFrameDelivery();
     NotifyDecoderActivityChanges();
   }
 }

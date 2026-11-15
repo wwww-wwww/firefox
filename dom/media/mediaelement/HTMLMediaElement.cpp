@@ -73,6 +73,7 @@
 #include "mozilla/dom/ContentMediaController.h"
 #include "mozilla/dom/DocGroup.h"
 #include "mozilla/dom/Document.h"
+#include "mozilla/dom/DocumentInlines.h"
 #include "mozilla/dom/ElementInlines.h"
 #include "mozilla/dom/HTMLAudioElement.h"
 #include "mozilla/dom/HTMLInputElement.h"
@@ -130,6 +131,7 @@
 #include "nsNodeInfoManager.h"
 #include "nsPresContext.h"
 #include "nsQueryObject.h"
+#include "nsRefreshDriver.h"
 #include "nsSize.h"
 #include "nsThreadUtils.h"
 #include "nsURIHashKey.h"
@@ -2555,9 +2557,26 @@ already_AddRefed<layers::Image> HTMLMediaElement::GetCurrentImage() {
     return nullptr;
   }
 
+  if (HTMLVideoElement* video = AsHTMLVideoElement()) {
+    Maybe<ImageContainer::OwningImage> frame = video->SelectFrame();
+    if (!frame) {
+      return nullptr;
+    }
+    return frame->mImage.forget();
+  }
+
   AutoLockImage lockImage(container);
   RefPtr<layers::Image> image = lockImage.GetImage(TimeStamp::Now());
   return image.forget();
+}
+
+Maybe<TimeStamp> HTMLMediaElement::PaintDisplayTimeHint() const {
+  Document* doc = OwnerDoc();
+  if (doc->Hidden()) {
+    return Nothing();
+  }
+  nsPresContext* pc = doc->GetPresContext();
+  return pc ? pc->RefreshDriver()->GetPaintDisplayTimeHint() : Nothing();
 }
 
 bool HTMLMediaElement::HasSuspendTaint() const {

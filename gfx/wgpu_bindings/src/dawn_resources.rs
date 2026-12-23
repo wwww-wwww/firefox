@@ -303,13 +303,97 @@ impl DawnServer {
         status == WGPUStatus_Success
     }
 
-    /// Makes every imported texture wait on the given shared fence value
-    /// before its next use on the GPU.
+    /// Creates a canvas texture backed by a texture shared with the compositor.
+    /// On failure no texture is created and no error is reported, so that the
+    /// caller can fall back to a regular texture presented by readback.
+    #[cfg(target_os = "windows")]
+    pub fn create_swap_chain_texture(
+        &self,
+        parent: crate::server::WebGPUParentPtr,
+        swap_chain_id: crate::SwapChainId,
+        device_id: id::DeviceId,
+        texture_id: id::TextureId,
+        desc: &TextureDescriptor<'_>,
+    ) -> bool {
+        // The shared texture isn't typeless, so it can't be reinterpreted.
+        if desc.view_formats.iter().any(|f| *f != desc.format) {
+            return false;
+        }
+        let Some(device) = self.dev(device_id) else { return false };
+        let Some(handle) = crate::server::create_shared_texture_for_swap_chain(
+            parent,
+            swap_chain_id,
+            device_id,
+            texture_id,
+            desc,
+        ) else {
+            return false;
+        };
+
+        let mut handle_desc: WGPUSharedTextureMemoryDXGISharedHandleDescriptor = zeroed();
+        handle_desc.chain.sType = WGPUSType_SharedTextureMemoryDXGISharedHandleDescriptor;
+        handle_desc.handle = handle;
+        let mut md: WGPUSharedTextureMemoryDescriptor = zeroed();
+        md.nextInChain = &mut handle_desc.chain;
+        let mut d: WGPUTextureDescriptor = zeroed();
+        d.label = opt_sv(&desc.label);
+        d.usage = desc.usage.bits() as u64;
+        d.dimension = texture_dimension(desc.dimension);
+        d.size = extent(&desc.size);
+        d.format = texture_format(desc.format);
+        d.mipLevelCount = desc.mip_level_count;
+        d.sampleCount = desc.sample_count;
+        // A recycled texture holds an old frame, so leave `initialized` unset to
+        // have it cleared unless it is fully overwritten.
+        let begin: WGPUSharedTextureMemoryBeginAccessDescriptor = zeroed();
+
+        let filters = [
+            WGPUErrorFilter_Validation,
+            WGPUErrorFilter_OutOfMemory,
+            WGPUErrorFilter_Internal,
+        ];
+        for filter in filters {
+            self.push_error_scope(device, filter);
+        }
+        let (memory, texture, status) = unsafe {
+            let memory = dawn!(self, deviceImportSharedTextureMemory(device.ptr(), &md));
+            let texture = dawn!(self, sharedTextureMemoryCreateTexture(memory, &d));
+            let status = dawn!(self, sharedTextureMemoryBeginAccess(memory, texture, &begin));
+            (memory, texture, status)
+        };
+        let mut ok = status == WGPUStatus_Success;
+        for _ in filters {
+            if let Some((_, message)) = self.pop_error_scope_blocking(device) {
+                log::error!("Dawn: sharing a canvas texture failed: {message}");
+                ok = false;
+            }
+        }
+        let (Some(memory), Some(texture), true) = (H::from_ptr(memory), H::from_ptr(texture), ok)
+        else {
+            unsafe {
+                if !texture.is_null() {
+                    dawn!(self, textureRelease(texture));
+                }
+                if !memory.is_null() {
+                    dawn!(self, sharedTextureMemoryRelease(memory));
+                }
+            }
+            return false;
+        };
+        let mut objs = self.objs.lock().unwrap();
+        objs.textures.insert(texture_id.into_raw(), texture);
+        objs.shared_memories.insert(texture_id.into_raw(), memory);
+        true
+    }
+
+    /// Makes the given imported textures wait on the given shared fence value
+    /// before their next use on the GPU.
     pub fn wait_shared_fence(
         &self,
         queue_id: id::QueueId,
         fence_handle: *mut c_void,
         value: u64,
+        texture_ids: &[id::TextureId],
     ) -> bool {
         let (device, pairs) = {
             let objs = self.objs.lock().unwrap();
@@ -320,10 +404,12 @@ impl DawnServer {
             else {
                 return false;
             };
-            let pairs: Vec<(H, H)> = objs
-                .shared_memories
+            let pairs: Vec<(H, H)> = texture_ids
                 .iter()
-                .filter_map(|(id, m)| objs.textures.get(id).map(|t| (*m, *t)))
+                .filter_map(|id| {
+                    let id = id.into_raw();
+                    Some((*objs.shared_memories.get(&id)?, *objs.textures.get(&id)?))
+                })
                 .collect();
             (device, pairs)
         };

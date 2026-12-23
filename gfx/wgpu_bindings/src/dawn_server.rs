@@ -24,6 +24,9 @@ pub const UNDEFINED_U32: u32 = u32::MAX;
 
 extern "C" {
     fn dawn_ffi_get_procs() -> *const DawnProcTable;
+    #[cfg(target_os = "windows")]
+    fn dawn_ffi_device_create_queue_fence_handle(device: WGPUDevice) -> *mut c_void;
+    fn dawn_ffi_queue_get_last_submitted_serial(queue: WGPUQueue) -> u64;
 }
 
 pub fn sv(s: &str) -> WGPUStringView {
@@ -185,7 +188,6 @@ pub struct DawnServer {
     pub instance: WGPUInstance,
     pub objs: Mutex<Objects>,
     pub events: Arc<Events>,
-    pub submission_index: std::sync::atomic::AtomicU64,
 }
 
 unsafe impl Send for DawnServer {}
@@ -233,7 +235,6 @@ impl DawnServer {
                 instance,
                 objs: Mutex::new(Objects::default()),
                 events: Arc::new(Events::default()),
-                submission_index: std::sync::atomic::AtomicU64::new(0),
             })
         }
     }
@@ -254,6 +255,38 @@ impl DawnServer {
             .devices
             .get(&id.into_raw())
             .map(|d| d.queue)
+    }
+
+    /// Whether canvases can be presented by sharing their texture and the queue's
+    /// fence with the compositor, rather than by reading them back.
+    pub fn supports_shared_texture_in_swap_chain(
+        &self,
+        adapter: H,
+        info: &WGPUAdapterInfo,
+    ) -> bool {
+        cfg!(target_os = "windows")
+            && info.backendType == WGPUBackendType_D3D12
+            && info.adapterType != WGPUAdapterType_CPU
+            && [
+                WGPUFeatureName_SharedTextureMemoryDXGISharedHandle,
+                WGPUFeatureName_SharedFenceDXGISharedHandle,
+            ]
+            .into_iter()
+            .all(|f| unsafe { dawn!(self, adapterHasFeature(adapter.ptr(), f)) } != 0)
+    }
+
+    /// Returns a shared handle, owned by the caller, to the fence signaled with
+    /// the values returned by [`Self::queue_submit`].
+    #[cfg(target_os = "windows")]
+    pub fn create_queue_fence_handle(&self, device_id: id::DeviceId) -> *mut c_void {
+        match self.device(device_id) {
+            Some(d) => unsafe { dawn_ffi_device_create_queue_fence_handle(d.ptr()) },
+            None => std::ptr::null_mut(),
+        }
+    }
+
+    pub fn last_submitted_serial(&self, queue: H) -> u64 {
+        unsafe { dawn_ffi_queue_get_last_submitted_serial(queue.ptr()) }
     }
 
     /// Waits for `future` to complete. Callbacks registered with

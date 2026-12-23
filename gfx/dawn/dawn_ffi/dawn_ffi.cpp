@@ -38,6 +38,12 @@
 
 #include "src/dawn/common/Ref.h"
 
+#ifdef DAWN_ENABLE_BACKEND_D3D12
+#  include "src/dawn/native/PhysicalDevice.h"
+#  include "src/dawn/native/d3d12/QueueD3D12.h"
+#  include "src/dawn/native/d3d12/SharedFenceD3D12.h"
+#endif
+
 // Dawn is a shared library and cannot directly reference symbols in the
 // process image (a circular import on Windows). Async completions therefore
 // dispatch through a function pointer that the host registers at startup
@@ -1027,6 +1033,36 @@ void* dawn_ffi_device_create_texture_view(void* device, void* texture, const cha
 // The Dawn C proc table. Rust drives Dawn directly through this table.
 const DawnProcTable* dawn_ffi_get_procs(void) {
   return &dawn::native::GetProcs();
+}
+
+// Returns a new shared handle, owned by the caller, to the fence that the
+// device's queue signals with the serial of each submission. Returns null if
+// the backend isn't D3D12.
+void* dawn_ffi_device_create_queue_fence_handle(WGPUDevice device) {
+#ifdef DAWN_ENABLE_BACKEND_D3D12
+  auto* d = dawn::native::FromAPI(device);
+  if (d->GetPhysicalDevice()->GetBackendType() != wgpu::BackendType::D3D12) {
+    return nullptr;
+  }
+  auto* queue = static_cast<dawn::native::d3d12::Queue*>(d->GetQueue());
+  const auto& fence = queue->GetSharedFence();
+  if (!fence) {
+    return nullptr;
+  }
+  HANDLE handle = nullptr;
+  if (!::DuplicateHandle(::GetCurrentProcess(), fence->GetSystemHandle().Get(),
+                         ::GetCurrentProcess(), &handle, 0, FALSE,
+                         DUPLICATE_SAME_ACCESS)) {
+    return nullptr;
+  }
+  return handle;
+#else
+  return nullptr;
+#endif
+}
+
+uint64_t dawn_ffi_queue_get_last_submitted_serial(WGPUQueue queue) {
+  return uint64_t(dawn::native::FromAPI(queue)->GetLastSubmittedCommandSerial());
 }
 
 }  // extern "C"

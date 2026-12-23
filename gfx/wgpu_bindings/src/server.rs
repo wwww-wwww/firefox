@@ -1347,8 +1347,8 @@ pub extern "C" fn wgpu_server_get_device_fence_handle(
     global: &Global,
     device_id: id::DeviceId,
 ) -> *mut core::ffi::c_void {
-    if global.dawn.is_some() {
-        return core::ptr::null_mut();
+    if let Some(dawn) = &global.dawn {
+        return dawn.create_queue_fence_handle(device_id);
     }
     let device = global.resolve_device_id(device_id);
 
@@ -3640,7 +3640,8 @@ pub unsafe extern "C" fn wgpu_server_device_import_texture_from_d3d11_resource(
 }
 
 /// Imports a fence from a shared handle and queues a GPU-side wait on the
-/// specified queue for the fence to reach a specific value.
+/// specified queue for the fence to reach a specific value, before
+/// `texture_ids` are used.
 #[cfg(target_os = "windows")]
 #[no_mangle]
 #[allow(unsafe_op_in_unsafe_fn)]
@@ -3649,11 +3650,14 @@ pub unsafe extern "C" fn wgpu_server_device_wait_fence_from_shared_handle(
     queue_id: id::QueueId,
     fence_handle: *mut core::ffi::c_void,
     fence_value: u64,
+    texture_ids: FfiSlice<'_, id::TextureId>,
 ) -> bool {
     use wgc::resource::ParentDevice as _;
 
     if let Some(dawn) = &global.dawn {
-        return dawn.wait_shared_fence(queue_id, fence_handle, fence_value);
+        return dawn.wait_shared_fence(queue_id, fence_handle, fence_value, unsafe {
+            texture_ids.as_slice()
+        });
     }
 
     let queue = global.resolve_queue_id(queue_id);
@@ -4012,6 +4016,50 @@ pub(crate) fn set_buffer_map_data(
             shmem_index,
         )
     }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn use_shared_texture_for_swap_chain(
+    parent: WebGPUParentPtr,
+    swap_chain_id: SwapChainId,
+) -> bool {
+    unsafe { wgpu_server_use_shared_texture_for_swap_chain(parent, swap_chain_id) }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn disable_shared_texture_for_swap_chain(
+    parent: WebGPUParentPtr,
+    swap_chain_id: SwapChainId,
+) {
+    unsafe { wgpu_server_disable_shared_texture_for_swap_chain(parent, swap_chain_id) }
+}
+
+/// Creates or recycles the texture shared with the compositor for `texture_id`,
+/// and returns its handle, which remains owned by the parent.
+#[cfg(target_os = "windows")]
+pub(crate) fn create_shared_texture_for_swap_chain(
+    parent: WebGPUParentPtr,
+    swap_chain_id: SwapChainId,
+    device_id: id::DeviceId,
+    texture_id: id::TextureId,
+    desc: &TextureDescriptor<'_>,
+) -> Option<*mut core::ffi::c_void> {
+    let handle = unsafe {
+        if !wgpu_server_ensure_shared_texture_for_swap_chain(
+            parent,
+            swap_chain_id,
+            device_id,
+            texture_id,
+            desc.size.width,
+            desc.size.height,
+            desc.format,
+            desc.usage,
+        ) {
+            return None;
+        }
+        wgpu_server_get_shared_texture_handle(parent, texture_id)
+    };
+    (!handle.is_null()).then_some(handle)
 }
 
 #[allow(clippy::too_many_arguments)]

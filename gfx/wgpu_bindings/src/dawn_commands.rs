@@ -768,8 +768,9 @@ impl DawnServer {
                 dawn!(self, commandBufferRelease(h));
             }
         }
-        // The C++ parent treats 0 as a failed submission.
-        self.submission_index.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+        // The C++ parent treats 0 as a failed submission. Submitting always
+        // flushes, so the queue's fence will be signaled with this value.
+        self.last_submitted_serial(q)
     }
 
     pub fn queue_on_submitted_work_done(
@@ -834,6 +835,8 @@ impl DawnServer {
                 }
                 let info = self.request_adapter(adapter_id, &desc, luid).map(|adapter| {
                     let (mut raw, device, description, _vendor) = self.adapter_info(adapter);
+                    let support_use_shared_texture_in_swap_chain =
+                        self.supports_shared_texture_in_swap_chain(adapter, &raw);
                     let info = crate::AdapterInformation {
                         id: adapter_id,
                         limits: crate::server::restrict_limits(self.adapter_limits(adapter)),
@@ -849,7 +852,7 @@ impl DawnServer {
                         driver: std::borrow::Cow::Owned(String::new()),
                         driver_info: std::borrow::Cow::Owned(description),
                         backend: backend_from_dawn(raw.backendType),
-                        support_use_shared_texture_in_swap_chain: false,
+                        support_use_shared_texture_in_swap_chain,
                         subgroup_min_size: raw.subgroupMinSize,
                         subgroup_max_size: raw.subgroupMaxSize,
                     };
@@ -1065,6 +1068,13 @@ impl DawnServer {
                     return;
                 }
                 if let Some(sc) = swap_chain_id {
+                    #[cfg(target_os = "windows")]
+                    if crate::server::use_shared_texture_for_swap_chain(owner, sc) {
+                        if self.create_swap_chain_texture(owner, sc, device_id, id, &desc) {
+                            return;
+                        }
+                        crate::server::disable_shared_texture_for_swap_chain(owner, sc);
+                    }
                     crate::server::ensure_shared_texture_for_readback(
                         owner,
                         sc,

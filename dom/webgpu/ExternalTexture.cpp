@@ -1278,7 +1278,7 @@ bool ExternalTextureSourceHost::OnBeforeQueueSubmit(WebGPUParent* aParent,
       const bool success =
           ffi::wgpu_server_device_wait_fence_from_shared_handle(
               aParent->GetContext(), aQueueId, fenceHandle->GetHandle(),
-              fenceValue);
+              fenceValue, {mTextureIds.Elements(), mTextureIds.Length()});
       if (success) {
         // No need to wait next time
         mFenceId.reset();

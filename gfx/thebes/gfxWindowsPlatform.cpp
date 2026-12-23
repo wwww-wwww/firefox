@@ -1572,6 +1572,26 @@ class D3DVsyncSource final : public VsyncSource {
     } else {
       mVsyncRate = TimeDuration::FromMilliseconds(1000.0 / 60.0);
     }
+
+    // VBlankLoop() waits for the primary monitor, but with mixed refresh rates
+    // DWM may report the timing of another one.
+    if (StaticPrefs::gfx_vsync_force_disable_waitforvblank()) {
+      return;
+    }
+    DEVMODEW mode = {};
+    mode.dmSize = sizeof(mode);
+    // 0 and 1 stand for the hardware's default rate.
+    if (!::EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode) ||
+        mode.dmDisplayFrequency <= 1) {
+      return;
+    }
+    const double dwmHz = 1000.0 / mVsyncRate.ToMilliseconds();
+    // The mode's rate is truncated to an integer, e.g. 59 for 59.94Hz.
+    if (std::abs(dwmHz - mode.dmDisplayFrequency) > 1.5) {
+      mVsyncRate =
+          TimeDuration::FromMilliseconds(1000.0 / mode.dmDisplayFrequency);
+      mDwmTimingMatchesMonitor = false;
+    }
   }
 
   virtual void Shutdown() override {
@@ -1633,6 +1653,11 @@ class D3DVsyncSource final : public VsyncSource {
   TimeStamp GetVBlankTime() {
     TimeStamp vsync = TimeStamp::Now();
     TimeStamp now = vsync;
+
+    if (!mDwmTimingMatchesMonitor) {
+      // We just woke up from waiting for the monitor's vblank.
+      return vsync;
+    }
 
     DWM_TIMING_INFO vblankTime;
     // Make sure to init the cbSize, otherwise
@@ -1808,6 +1833,8 @@ class D3DVsyncSource final : public VsyncSource {
   TimeStamp mPrevVsync;
   base::Thread* mVsyncThread;
   TimeDuration mVsyncRate;
+  // Only set in the constructor.
+  bool mDwmTimingMatchesMonitor = true;
   Atomic<bool> mVsyncEnabled;
 
   HMONITOR mWaitVBlankMonitor;

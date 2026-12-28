@@ -805,12 +805,6 @@ impl DawnServer {
                 yuv[r * 4 + c] = src.yuv_conversion_matrix[c * 4 + r];
             }
         }
-        let mut gamut = [0f32; 9];
-        for r in 0..3 {
-            for c in 0..3 {
-                gamut[r * 3 + c] = src.gamut_conversion_matrix[c * 3 + r];
-            }
-        }
         // Dawn parameters are {G, A, B, C, D, E, F} for
         //   y = (A x + B)^G + E  for x >= D,  y = C x + F  otherwise.
         // The source function is the inverse of the wgpu one (decode); the
@@ -829,7 +823,8 @@ impl DawnServer {
         }
         d.srcTransferFunctionParameters = src_tf.as_ptr();
         d.dstTransferFunctionParameters = dst_tf.as_ptr();
-        d.gamutConversionMatrix = gamut.as_ptr();
+        // Column-major, unlike the YUV matrix.
+        d.gamutConversionMatrix = src.gamut_conversion_matrix.as_ptr();
 
         let handle = unsafe { dawn!(self, deviceCreateExternalTexture(device.ptr(), &d)) };
         if let Some(h) = H::from_ptr(handle) {

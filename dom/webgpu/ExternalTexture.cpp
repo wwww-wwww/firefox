@@ -604,6 +604,9 @@ ExternalTextureSourceHost::CreateFromBufferDesc(
           planeFormat = {ffi::WGPUTextureFormat_R16Unorm};
           break;
         case gfx::ColorDepth::COLOR_12:
+          bitdepth = 12;
+          planeFormat = {ffi::WGPUTextureFormat_R16Unorm};
+          break;
         case gfx::ColorDepth::COLOR_16:
           gfxCriticalNoteOnce << "Unsupported color depth: "
                               << yCbCrDesc.colorDepth();
@@ -615,28 +618,34 @@ ExternalTextureSourceHost::CreateFromBufferDesc(
       if (ffi::wgpu_server_is_dawn(aParent->GetContext())) {
         // Dawn external textures take at most two planes, so interleave Cb and
         // Cr into a single NV12 style plane.
-        if (bitdepth != 8) {
-          gfxCriticalNoteOnce << "Unsupported color depth for Dawn";
-          return CreateError();
-        }
         const size_t width = cbCrSize.width;
         const size_t height = cbCrSize.height;
-        nsTArray<uint8_t> interleaved;
-        interleaved.SetLength(width * 2 * height);
         const uint8_t* cb = aBuffer.from(yCbCrDesc.cbOffset()).data();
         const uint8_t* cr = aBuffer.from(yCbCrDesc.crOffset()).data();
-        for (size_t y = 0; y < height; y++) {
-          uint8_t* dst = interleaved.Elements() + y * width * 2;
-          const uint8_t* cbRow = cb + y * yCbCrDesc.cbCrStride();
-          const uint8_t* crRow = cr + y * yCbCrDesc.cbCrStride();
-          for (size_t x = 0; x < width; x++) {
-            dst[x * 2] = cbRow[x];
-            dst[x * 2 + 1] = crRow[x];
+        const size_t cbCrStride = yCbCrDesc.cbCrStride();
+        auto createCbCrPlane = [&]<typename T>(T, ffi::WGPUTextureFormat fmt) {
+          nsTArray<T> interleaved;
+          interleaved.SetLength(width * 2 * height);
+          for (size_t y = 0; y < height; y++) {
+            T* dst = interleaved.Elements() + y * width * 2;
+            const T* cbRow = reinterpret_cast<const T*>(cb + y * cbCrStride);
+            const T* crRow = reinterpret_cast<const T*>(cr + y * cbCrStride);
+            for (size_t x = 0; x < width; x++) {
+              dst[x * 2] = cbRow[x];
+              dst[x * 2 + 1] = crRow[x];
+            }
           }
+          const size_t stride = width * 2 * sizeof(T);
+          createPlane(aDesc.mTextureIds[1], aDesc.mViewIds[1], fmt, cbCrSize,
+                      Span(reinterpret_cast<uint8_t*>(interleaved.Elements()),
+                           stride * height),
+                      stride);
+        };
+        if (bitdepth == 8) {
+          createCbCrPlane(uint8_t{}, {ffi::WGPUTextureFormat_Rg8Unorm});
+        } else {
+          createCbCrPlane(uint16_t{}, {ffi::WGPUTextureFormat_Rg16Unorm});
         }
-        createPlane(aDesc.mTextureIds[1], aDesc.mViewIds[1],
-                    {ffi::WGPUTextureFormat_Rg8Unorm}, cbCrSize,
-                    Span<uint8_t>(interleaved), width * 2);
         usedTextureIds.AppendElement(aDesc.mTextureIds[0]);
         usedTextureIds.AppendElement(aDesc.mTextureIds[1]);
         usedViewIds.AppendElement(aDesc.mViewIds[0]);
@@ -854,8 +863,8 @@ ExternalTextureSourceHost::CreateFromDXGIYCbCrTextureHost(
   }
 
   ExternalTextureSourceHost source(
-      aDesc.mTextureIds, aDesc.mViewIds, aDesc.mSize, aTextureHost->GetFormat(), 8,
-      colorSpace, aDesc.mSampleTransform, aDesc.mLoadTransform);
+      aDesc.mTextureIds, aDesc.mViewIds, aDesc.mSize, aTextureHost->GetFormat(),
+      8, colorSpace, aDesc.mSampleTransform, aDesc.mLoadTransform);
   source.mFenceId = Some(aTextureHost->mDescriptor.fencesHolderId());
   return source;
 #else
@@ -1215,20 +1224,19 @@ ExternalTextureSourceHost::GetExternalTextureDescriptor(
   auto colorSpaceTransform =
       GetColorSpaceTransform(mColorSpace, aDestColorSpace, mBitDepth);
 
-  if (mBitDepth == 10 || mBitDepth == 12) {
-    int mul = 64;
-    if (mBitDepth == 12) {
-      mul = 16;
+  // The matrix expects 8-bit code points normalized by 255, whereas high bit
+  // depth samples are normalized by 65535. P010 stores its 10 bits in the most
+  // significant bits, other formats in the least significant bits.
+  float scale = 1.0f;
+  if (mFormat == gfx::SurfaceFormat::P010) {
+    scale = 65535.0f / (255 << 8);
+  } else if (mBitDepth > 8) {
+    scale = 65535.0f / (255 << (mBitDepth - 8));
+  }
+  for (int row = 0; row < 3; row++) {
+    for (int col = 0; col < 3; col++) {
+      colorSpaceTransform.srcRgbTfFromSrc.rows[row][col] *= scale;
     }
-    colorSpaceTransform.srcRgbTfFromSrc.rows[0][0] *= mul;
-    colorSpaceTransform.srcRgbTfFromSrc.rows[0][1] *= mul;
-    colorSpaceTransform.srcRgbTfFromSrc.rows[0][2] *= mul;
-    colorSpaceTransform.srcRgbTfFromSrc.rows[1][0] *= mul;
-    colorSpaceTransform.srcRgbTfFromSrc.rows[1][1] *= mul;
-    colorSpaceTransform.srcRgbTfFromSrc.rows[1][2] *= mul;
-    colorSpaceTransform.srcRgbTfFromSrc.rows[2][0] *= mul;
-    colorSpaceTransform.srcRgbTfFromSrc.rows[2][1] *= mul;
-    colorSpaceTransform.srcRgbTfFromSrc.rows[2][2] *= mul;
   }
   // Makes a generator for a color::mat that yields its components in
   // column-major order

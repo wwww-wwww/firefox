@@ -238,6 +238,14 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
         EnableFeature(Feature::BGRA8UnormStorage);
     }
 
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT p010FormatInfo = {};
+    p010FormatInfo.Format = DXGI_FORMAT_P010;
+    hr = mD3d12Device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &p010FormatInfo,
+                                           sizeof(p010FormatInfo));
+    if (SUCCEEDED(hr) && (p010FormatInfo.Support1 & D3D12_FORMAT_SUPPORT1_TEXTURE2D)) {
+        EnableFeature(Feature::MultiPlanarFormatP010);
+    }
+
     if (GetDeviceInfo().supportsExistingHeap) {
         EnableFeature(Feature::HostMappedPointer);
     }

@@ -551,6 +551,7 @@ impl DawnServer {
         for f in [
             WGPUFeatureName_DawnMultiPlanarFormats,
             WGPUFeatureName_MultiPlanarFormatP010,
+            WGPUFeatureName_Unorm16TextureFormats,
             WGPUFeatureName_SharedTextureMemoryDXGISharedHandle,
             WGPUFeatureName_SharedFenceDXGISharedHandle,
         ] {
